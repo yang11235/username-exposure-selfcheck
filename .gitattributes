@@ -23,3 +23,6 @@ Installer.bat text eol=crlf
 *.woff2 binary
 *.ttf binary
 *.ttc binary
+
+# 站点库哈希写入了 db_meta.json；禁止 Git 在检出时改写其行尾
+maigret/resources/data.json -text

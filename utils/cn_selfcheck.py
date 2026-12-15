@@ -388,6 +388,26 @@ def classify(rows, site=None):
     if not rows:
         return "ENV"
     attempts = _all_attempts(rows)
+
+    # 正例样本被站点自己判成"不存在"：这是样本失效，不是规则过期。
+    # 2026-12-14 Sina Blog 的 known 账号两次都拿到 m_code(404)，CI 因此变红；
+    # 但判据串没变，站点回答的也是合法的存在性答案——只是对象是那个账号。
+    # 只有正例的**每一次**尝试都恰好落在站点的 m_code 上才算这种情况。
+    if site is not None:
+        m_code = getattr(site, "m_code", None)
+        positive = [r for r in rows if r.get("expected") == Status.CLAIMED.value]
+        others = [r for r in rows if r.get("expected") != Status.CLAIMED.value]
+        if (
+            positive
+            and m_code is not None
+            and all(
+                a.get("http") == m_code and not a.get("api_error")
+                for a in _all_attempts(positive)
+            )
+            and not [a for a in _all_attempts(others) if not _is_env_attempt(a)]
+        ):
+            return "ENV"
+
     decidable = [a for a in attempts if not _is_env_attempt(a)]
     return "RULE" if decidable else "ENV"
 
@@ -463,6 +483,17 @@ def _diagnose(row, site, kind):
             return "被限流（HTTP 429），改规则修不好"
         if reason == "empty_body":
             return "响应体为空，没有可判定的内容"
+        m_code = getattr(site, "m_code", None)
+        if (
+            row.get("expected") == Status.CLAIMED.value
+            and m_code is not None
+            and row.get("http") == m_code
+        ):
+            return (
+                f"正例样本被站点判为不存在（HTTP {m_code}，即规则里的 m_code）："
+                f"判据串没有失效，是 known 账号本身已删/被风控；"
+                f"换一个仍存在的 known 样本即可，不必改 e_string/m_string"
+            )
         return f"没拿到可判定的响应（{reason or '无原因'}），与判据串无关"
 
     # ---- 以下是 kind == RULE：真的需要改规则 ----

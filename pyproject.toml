@@ -4,7 +4,7 @@ build-backend = "poetry.core.masonry.api"
 
 [tool.poetry]
 name = "maigret"
-version = "0.6.6"
+version = "0.6.7"
 description = "用户名暴露自检：查清一个用户名在各平台留下了什么（maigret 中文增强版）"
 authors = [
     "Soxoj <soxoj@protonmail.com>",
@@ -60,7 +60,7 @@ typing-extensions = "^4.14.1"
 xhtml2pdf = {version = "^0.2.11", optional = true}
 XMind = "^1.2.0"
 yarl = "^1.20.1"
-networkx = "^2.6.3"
+networkx = ">=2.6.3,<4"
 pyvis = "^0.3.2"
 reportlab = ">=4.4.3,<6.0.0"
 flask = {extras = ["async"], version = "^3.1.1"}

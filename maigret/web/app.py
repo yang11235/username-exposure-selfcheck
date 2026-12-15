@@ -446,6 +446,16 @@ async def maigret_search(username, options, query_notify=None):
 
 
 async def search_multiple_usernames(usernames, options):
+    usernames = list(usernames)
+
+    # The settings modal exposes a Permute checkbox (settings.permute, read into
+    # options['permute']), but nothing consumed it: permutation is implemented in
+    # the CLI entry point, and the web app calls maigret.search() directly,
+    # bypassing that code. Expand the list the same way the CLI does.
+    if options.get('permute') and len(usernames) > 1:
+        variants = Permute({u: 'username' for u in usernames}).gather(method='strict')
+        usernames = [u for u in variants if u not in usernames] + usernames
+
     results = []
     errors = []
     for username in usernames:
@@ -529,8 +539,9 @@ def build_reports(general_results, usernames, session_key):
         pdf_path = f"{report_base}.pdf"
         html_path = f"{report_base}.html"
 
-        # 本地补丁：原来传的是全部结果，多用户名/变体搜索时每份报告都混进了
-        # 别人的命中，画像和摘要会串。只传当前用户名自己的结果。
+        # Only this username's results: the context feeds the per-username
+        # HTML/PDF report, so passing every result made each report show the
+        # other usernames' hits as well.
         context = generate_report_context([(username, id_type, results)])
 
         maigret.report.save_csv_report(csv_path, username, results)
@@ -586,10 +597,9 @@ def build_reports(general_results, usernames, session_key):
 
 def process_search_task(usernames, options, timestamp):
     started_at = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
     try:
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
-
         general_results = loop.run_until_complete(
             search_multiple_usernames(usernames, options)
         )
@@ -606,17 +616,16 @@ def process_search_task(usernames, options, timestamp):
             'usernames': usernames,
         }
     finally:
-        # 用 setdefault 兜住"上面两条赋值路径都没走到"的极端情况（比如
-        # build_reports 抛了、except 分支也抛了），否则这里会在 finally 里
-        # 抛 KeyError，把真正的原因盖掉，还会让 background_jobs 永远停在
-        # completed=False，前端无限轮询。
+        # Every search job runs in its own thread with its own loop; without
+        # closing it each completed search leaks one event loop for the life
+        # of the process. The live-SSE path (run_stream_job) already closes.
+        loop.close()
         entry = job_results.setdefault(
             timestamp, {'status': 'failed', 'error': '未知错误', 'usernames': usernames}
         )
         entry['started_at'] = started_at
         entry['finished_at'] = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
         background_jobs.setdefault(timestamp, {})['completed'] = True
-        # keep=timestamp：本次刚跑完的这条永远不裁，别让用户拿不到自己刚等到的结果。
         _prune_job_results(keep=timestamp)
 
 

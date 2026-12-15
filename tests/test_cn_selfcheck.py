@@ -966,3 +966,21 @@ async def test_check_site_wires_deciding_row_into_detail(monkeypatch):
     # 不含禁词但依然把人指向被风控的那一侧。
     assert "blocked" not in result["detail"]
     assert "两侧都不命中" in result["detail"] or "判据串" in result["detail"]
+
+
+def test_positive_sample_returning_m_code_is_env():
+    """2026-12-14：正例两次都拿到 m_code(404)，是样本失效不是规则失效。"""
+    site = type("S", (), {"e_code": 200, "m_code": 404, "e_string": "x", "m_string": ""})()
+    failed = [{**row(http=404, reason=""), "expected": "Claimed", "ok": False}]
+    assert sc.classify(failed, site) == "ENV"
+    assert "known" in sc._diagnose(failed[0], site, "ENV")
+
+
+def test_mixed_positive_responses_still_rule():
+    """正例只要有一次可判定的非 m_code 响应，就仍是规则问题。"""
+    site = type("S", (), {"e_code": 200, "m_code": 404, "e_string": "x", "m_string": ""})()
+    failed = [
+        {**row(http=404, reason=""), "expected": "Claimed", "ok": False},
+        row(http=200, reason="structure_changed"),
+    ]
+    assert sc.classify(failed, site) == "RULE"
