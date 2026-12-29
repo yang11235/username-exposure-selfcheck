@@ -1309,9 +1309,9 @@
         "zzqqxx998877zz"
       ],
       "verified_source": "manual",
-      "verified_at": "2026-12-29",
-      "valid": true,
-      "_note": "2026-12-29 实测新增。`/{account}` 真实博主 lizexiong、dickeryang 返回 200 且含 `blog-user`，不存在样本返回 404。robots.txt 的 `Disallow: /*?*` 只挡带查询串的地址，主页路径不带 `?`。"
+      "verified_at": "",
+      "valid": false,
+      "_note": "2026-12-29 本机 aiohttp 实测可区分：真实博主 lizexiong、dickeryang 返回 200 且含 `blog-user`，不存在样本返回 404。但 GitHub Actions 出口以及 requests 客户端会收到 200 的「Security Verification」人机验证页（两侧都不含判据串），每日自检会把它记成规则失效；保留规则但停用，等浏览器执行器或稳定通道再启用。"
     }
   }
 }
