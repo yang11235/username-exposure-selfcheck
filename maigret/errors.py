@@ -90,6 +90,29 @@ COMMON_ERRORS = {
     'google.com/recaptcha/challengepage/': CheckError(
         'Captcha', 'Google reCAPTCHA interstitial'
     ),
+    # Imunify360 WebShield JS splash challenge: answers HTTP 200 on every path
+    # ("One moment, please..."), so absence-only message and status_code sites
+    # report every username as claimed (wishlistr.com, perfectweddings.sg).
+    '/z0f76a1d14fd21a8fb5fd0d03e0fdc3d3cedae52f': CheckError(
+        'Bot protection', 'Imunify360 WebShield'
+    ),
+    # Stile anti-bot challenge: redirects to /.stile/challenge with HTTP 200
+    # ("Checking your browser"), turning blocked probes into false CLAIMED
+    # hits on absence-only message checks (3dcadforums.com -> eng-tips.com).
+    '/.stile/challenge': CheckError('Bot protection', 'Stile challenge'),
+    # A lapsed or suspended site: the host answers HTTP 200 on every path with
+    # the same page, so a status_code check reads every username as claimed
+    # (wavedream.wiki: "Account Suspended" page, unshittified.club: Sedo
+    # for-sale page after the domain expired).
+    '<title>Account Suspended': CheckError('Site-specific', 'Hosting account suspended'),
+    'cdn.sedo.com/c7r/domain-details/': CheckError(
+        'Site-specific', 'Domain is parked for sale (Sedo)'
+    ),
+    # Parklogic parking script, served with HTTP 200 on every path once the
+    # domain lapses (realbitcoin.cash).
+    'router.parklogic.com/': CheckError(
+        'Site-specific', 'Domain is parked (Parklogic)'
+    ),
 }
 
 PROXY_RECOMMENDATION = (
@@ -111,6 +134,7 @@ ERRORS_TYPES = {
         'First, try `--dns-resolver threaded` to fall back to the system DNS resolver (often fixes this on Windows / VPN / corporate networks). '
         'If that does not help, check your internet connection, VPN, or firewall, and consider a public resolver (1.1.1.1 or 8.8.8.8)'
     ),
+    'DNS query failed': 'Try the domain check again later; check your DNS resolver if failures persist',
     'Webgate unavailable': (
         'cloudflare_bypass is enabled but every configured solver is unreachable. '
         'Verify the URLs under `cloudflare_bypass.modules` in settings.json, and start at least one solver — '
@@ -126,8 +150,14 @@ TEMPORARY_ERRORS_TYPES = [
     'Request failed',
     'Connecting failure',
     'Connecting failure (DNS)',
+    'DNS query failed',
     'Webgate unavailable',
     'HTTP',
+    # A 5xx is the server's own "try again later" and TROUBLESHOOTING.md tells
+    # the user to rerun with --retries exactly for it, but without this entry
+    # get_failed_sites dropped such a site as permanent and the documented
+    # rerun never included it.
+    'Server',
     'Proxy',
     'Interrupted',
     'Connection lost',
@@ -155,6 +185,9 @@ def threshold_for(err_type: str) -> float:
 
 
 def is_important(err_data):
+    # the site's regexCheck rejected the username: an expected skip, not a failure
+    if err_data['err'] == 'Unsupported username format':
+        return False
     return err_data['perc'] >= threshold_for(err_data['err'])
 
 

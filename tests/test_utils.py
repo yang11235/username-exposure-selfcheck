@@ -4,6 +4,7 @@ import io
 import itertools
 import re
 
+import pytest
 from markupsafe import Markup
 
 from maigret.utils import (
@@ -228,6 +229,28 @@ def test_get_dict_ascii_tree_handles_non_string_values():
     assert get_dict_ascii_tree([('uid', 42)], new_line=False) == '└─uid: 42'
 
 
+def test_get_dict_ascii_tree_expands_list_with_an_apostrophe():
+    # repr() switches to double quotes for an item that holds an apostrophe
+    aliases = ["Sinead O'Connor", 'shuhada']
+    assert (
+        get_dict_ascii_tree([('aliases', str(aliases))], new_line=False)
+        == "└─aliases: \n   ├─ Sinead O'Connor\n   └─ shuhada"
+    )
+
+
+@pytest.mark.parametrize(
+    'bio',
+    [
+        "['90s kid",
+        "['a'] or ['b']",
+        "['a'], ['b']",
+        "['a', {['b']}]",
+    ],
+)
+def test_get_dict_ascii_tree_keeps_text_that_is_not_a_list(bio):
+    assert get_dict_ascii_tree([('bio', bio)], new_line=False) == f'└─bio: {bio}'
+
+
 def test_get_match_ratio():
     fun = get_match_ratio(["test", "maigret", "username"])
 
@@ -345,3 +368,84 @@ def test_read_input_file_stdin(monkeypatch):
     monkeypatch.setattr("sys.stdin", io.StringIO("john\n# skip\nvk_id:1\n"))
 
     assert read_input_file("-", SUPPORTED_IDS) == [("john", None), ("1", "vk_id")]
+
+
+def test_read_input_file_does_not_warn_on_empty_value_for_known_id_type(tmp_path, capsys):
+    names = tmp_path / "ids.txt"
+    names.write_text("vk_id:\n", encoding="utf-8")
+
+    assert read_input_file(str(names), SUPPORTED_IDS) == [("vk_id:", None)]
+    assert capsys.readouterr().err == ""
+
+
+def test_url_regexp_prefix_style_username_regexp():
+    """regexCheck is applied with re.search, so '^[^0-9]' only constrains the first
+    character. Detecting a username from a link must not cut it down to that one."""
+    regexp = URLMatcher.make_profile_url_regexp(
+        'http://www.example.ru/forum/user/{username}/', '^[^0-9]'
+    )
+    match = regexp.match('http://www.example.ru/forum/user/lisa/')
+    assert match and match.group(URLMatcher.USERNAME_GROUP) == 'lisa'
+    assert not regexp.match('http://www.example.ru/forum/user/9lisa/')
+    # the username still stops at the next path part, query or fragment
+    match = regexp.match('http://www.example.ru/forum/user/lisa?tab=1')
+    assert match and match.group(URLMatcher.USERNAME_GROUP) == 'lisa'
+    assert not regexp.match('http://www.example.ru/forum/user/lisa/posts')
+
+
+def test_url_regexp_unanchored_username_regexp():
+    regexp = URLMatcher.make_profile_url_regexp(
+        'https://example.com/{username}', r'\w{4,32}'
+    )
+    match = regexp.match('https://example.com/john.doe')
+    assert match and match.group(URLMatcher.USERNAME_GROUP) == 'john.doe'
+    assert not regexp.match('https://example.com/j.d')
+    assert not regexp.match('https://example.com/john/posts')
+
+
+def test_url_regexp_fully_anchored_username_regexp_is_unchanged():
+    regexp = URLMatcher.make_profile_url_regexp(
+        'https://example.com/{username}', '^[a-z]{3}$'
+    )
+    assert regexp.match('https://example.com/abc')
+    assert not regexp.match('https://example.com/abcd')
+
+
+def test_split_tag_list_strips_spaces_and_empty_entries():
+    from maigret.utils import split_tag_list
+
+    assert split_tag_list('photo, music ,,') == ['photo', 'music']
+
+
+def test_split_tag_list_keeps_order_and_drops_repeats():
+    from maigret.utils import split_tag_list
+
+    assert split_tag_list('c,a,b,a,c') == ['c', 'a', 'b']
+
+
+def test_split_tag_list_only_separators_is_empty():
+    from maigret.utils import split_tag_list
+
+    assert split_tag_list(' , ,') == []
+
+
+def test_report_filename_part_replaces_unsafe_characters():
+    from maigret.utils import report_filename_part
+
+    assert report_filename_part('alice') == 'alice'
+    assert report_filename_part('a/b\\c') == 'a_b_c'
+    assert report_filename_part('a:b*c?d"e<f>g|h') == 'a_b_c_d_e_f_g_h'
+    assert report_filename_part('a\x00b\nc') == 'a_b_c'
+    assert report_filename_part('..') == '..'
+
+
+def test_report_filename_part_shortens_long_names_without_collisions():
+    from maigret.utils import report_filename_part
+
+    first = report_filename_part('a' * 300)
+    second = report_filename_part('a' * 299 + 'b')
+    assert len(first.encode()) <= 100 and len(second.encode()) <= 100
+    assert first != second
+    assert first == report_filename_part('a' * 300)
+    # multi-byte characters are cut on a character boundary
+    assert len(report_filename_part('ж' * 300).encode()) <= 100

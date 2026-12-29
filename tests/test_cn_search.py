@@ -611,7 +611,7 @@ def test_http_sites_still_extract_ids(monkeypatch):
 
     called = []
 
-    def fake_extract(html, logger, site):
+    def fake_extract(html, logger, site, *args, **kwargs):
         called.append(html)
         return {'other_username': 'laowang'}
 

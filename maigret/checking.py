@@ -1,12 +1,16 @@
 # Standard library imports
 import ast
 import asyncio
+import functools
+import inspect
 import logging
+import math
 import os
 import random
 import re
 import ssl
 import sys
+from http.cookiejar import MozillaCookieJar
 from typing import Any, Dict, List, Optional, Tuple
 from unittest.mock import Mock
 from urllib.parse import quote, urlparse
@@ -39,7 +43,13 @@ from .errors import CheckError
 from .executors import AsyncioQueueGeneratorExecutor
 from .result import MaigretCheckResult, MaigretCheckStatus, KeywordMatchStatus, SiteResult
 from .sites import MaigretDatabase, MaigretSite
-from .utils import ascii_data_display, get_random_user_agent, is_plausible_username
+from .utils import (
+    ascii_data_display,
+    get_random_user_agent,
+    has_dot_segment,
+    is_plausible_username,
+    quote_username,
+)
 
 
 _DNS_ERROR_MARKERS = (
@@ -165,13 +175,20 @@ def build_cloudflare_bypass_config(
     raw = {}
     if settings_obj is not None:
         raw = getattr(settings_obj, "cloudflare_bypass", {}) or {}
+    if not isinstance(raw, dict):
+        # settings.json is user-edited; a list or string here is a typo
+        return None
     enabled = bool(force_enable) or bool(raw.get("enabled", False))
     if not enabled:
         return None
 
     modules_raw = raw.get("modules") or []
+    if not isinstance(modules_raw, list):
+        return None
     valid_modules: List[Dict[str, Any]] = []
     for module in modules_raw:
+        if not isinstance(module, dict):
+            continue
         method = module.get("method")
         url = module.get("url")
         if method == "json_api" and url:
@@ -181,11 +198,16 @@ def build_cloudflare_bypass_config(
     if not valid_modules:
         return None
 
-    trigger = raw.get("trigger_protection") or [
-        "cf_js_challenge",
-        "cf_firewall",
-        "webgate",
-    ]
+    trigger = raw.get("trigger_protection")
+    if isinstance(trigger, str):
+        # one value written without the list brackets
+        trigger = [trigger]
+    if not isinstance(trigger, (list, tuple)) or not trigger:
+        trigger = [
+            "cf_js_challenge",
+            "cf_firewall",
+            "webgate",
+        ]
     return {
         "trigger_protection": list(trigger),
         "modules": valid_modules,
@@ -329,7 +351,11 @@ class SimpleAiohttpChecker(CheckerBase):
                         continue
                     response_content = await response.content.read()
                     charset = self.encoding or response.charset or "utf-8"
-                    decoded_content = response_content.decode(charset, "ignore")
+                    try:
+                        decoded_content = response_content.decode(charset, "ignore")
+                    except LookupError:
+                        # a bogus charset label in Content-Type must not hide the page
+                        decoded_content = response_content.decode("utf-8", "ignore")
 
                     error = CheckError("Connection lost") if status_code == 0 else None
                     logger.debug(decoded_content)
@@ -447,8 +473,20 @@ class AiodnsDomainResolver(CheckerBase):
             res = await self.resolver.query(self.url, 'A')
             text = str(res[0].host)
             status = 200
-        except aiodns.error.DNSError:
-            pass
+        except aiodns.error.DNSError as e:
+            # Only an absent or locally invalid name is negative evidence. Other
+            # resolver failures must remain unknown so a temporary outage can be
+            # retried. c-ares rejects names it cannot send (a space, an email
+            # typed as a username, a trailing dot, a label over 63 characters)
+            # with ARES_EBADNAME, which no retry will change.
+            code = e.args[0] if e.args else None
+            if code not in (
+                aiodns.error.ARES_ENOTFOUND,
+                aiodns.error.ARES_ENODATA,
+                aiodns.error.ARES_EBADNAME,
+            ):
+                status = 0
+                error = CheckError("DNS query failed", str(e))
         except Exception as e:
             self.logger.error(e, exc_info=True)
             error = CheckError('DNS resolve error', str(e))
@@ -456,7 +494,8 @@ class AiodnsDomainResolver(CheckerBase):
         return text, status, error
 
 
-from curl_cffi import CurlError
+from curl_cffi import CurlError, CurlOpt
+from curl_cffi.requests.exceptions import Timeout as CurlTimeout
 from curl_cffi.requests import AsyncSession as CurlCffiAsyncSession
 
 
@@ -466,6 +505,7 @@ class CurlCffiChecker(CheckerBase):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.browser_emulate = kwargs.get('browser_emulate', 'chrome')
+        self.cookie_jar: Optional[MozillaCookieJar] = kwargs.get('cookie_jar')
         self.proxy = normalize_proxy_scheme(kwargs.get('proxy'), LIBCURL_TRANSPORT)
 
     def prepare(self, url, headers=None, allow_redirects=True, timeout=0, method='get', payload=None, encoding=None):
@@ -482,9 +522,20 @@ class CurlCffiChecker(CheckerBase):
         pass
 
     async def check(self) -> Tuple[Optional[str], int, Optional[CheckError]]:
-        session_kwargs = {}
+        session_kwargs: Dict[str, Any] = {}
+        if self.cookie_jar is not None:
+            # Let libcurl enforce domain/path/secure rules, including redirects.
+            # A flat Cookie header would bypass those restrictions.
+            session_kwargs['cookies'] = self.cookie_jar
         if self.proxy:
             session_kwargs['proxies'] = {'http': self.proxy, 'https': self.proxy}
+            # An explicit proxy is the route the scan was started with, so it
+            # has to win over the environment per host as well: libcurl applies
+            # NO_PROXY itself and sends a matching host direct, even when the
+            # session ignores the rest of the environment. Clearing it keeps
+            # every tls_fingerprint site on the proxy the rest of the scan uses.
+            session_kwargs['trust_env'] = False
+            session_kwargs['curl_options'] = {CurlOpt.NOPROXY: ''}
 
         # Mirrors SimpleAiohttpChecker's payload-error retry: a rotating
         # proxy's CONNECT tunnel occasionally 502s or drops the TLS
@@ -510,7 +561,11 @@ class CurlCffiChecker(CheckerBase):
                         'impersonate': self.browser_emulate,
                     }
                     if self.payload and self.method.lower() == 'post':
-                        kwargs['json'] = self.payload
+                        # same body encoding as SimpleAiohttpChecker
+                        if headers.get('Content-Type') == 'application/x-www-form-urlencoded':
+                            kwargs['data'] = self.payload
+                        else:
+                            kwargs['json'] = self.payload
 
                     if self.method.lower() == 'post':
                         response = await session.post(**kwargs)
@@ -534,6 +589,10 @@ class CurlCffiChecker(CheckerBase):
             except KeyboardInterrupt:
                 return None, 0, CheckError("Interrupted")
             except CurlError as e:
+                # libcurl error 28 (operation timed out) is a timeout, not a
+                # connection failure, and a retry would only double the wait
+                if isinstance(e, CurlTimeout) or getattr(e, 'code', None) == 28:
+                    return None, 0, CheckError("Request timeout", str(e))
                 if attempt < connect_retries:
                     self.logger.debug(f"curl_cffi connection error, retrying: {e}")
                     continue
@@ -836,6 +895,75 @@ def dump_response(url, html_text, status_code, check_error, site_name=""):
     print("=" * 72)
 
 
+def _marker_in(marker, html_text, username):
+    """Substring match of a presence/absence marker against the page.
+
+    A marker may contain {username}, filled in with a plain replace (not
+    str.format: markers often hold literal JSON braces). That lets an entry
+    require the exact name, e.g. '"value":"{username}"' against an
+    autocomplete endpoint that matches by prefix. Such markers compare
+    case-insensitively, because sites return the account's canonical
+    spelling ("jori") whatever case was searched ("Jori"). Markers without
+    the placeholder keep exact matching.
+    """
+    if username and "{username}" in marker:
+        filled = marker.replace("{username}", username)
+        return filled.lower() in html_text.lower()
+    return marker in html_text
+
+
+def _page_names_user(html_text: str, username: str) -> bool:
+    """The username stands in the page title, or anywhere in a response that
+    is not an HTML page (an API answer). A page that only echoes the request
+    in its body, like a login wall with a return link, does not count."""
+    if not html_text or not username:
+        return False
+    name = re.compile(
+        r"(?<![a-z0-9])" + re.escape(username) + r"(?![a-z0-9])", re.IGNORECASE
+    )
+    title = re.search(r"<title[^>]*>(.*?)</title>", html_text, re.S | re.I)
+    if title:
+        return bool(name.search(title.group(1)))
+    if "<html" in html_text[:2000].lower():
+        return False
+    return bool(name.search(html_text))
+
+
+def get_confidence(
+    site: MaigretSite,
+    status_code,
+    has_profile_data: bool,
+    html_text: str = "",
+    username: str = "",
+) -> str:
+    """How much evidence stands behind a claimed account.
+
+    high   -- profile data was extracted from the page, or the page passed
+              both a profile marker and a "not found" marker in a 2xx response
+    medium -- the page passed a profile marker only, or the check had no
+              marker but the response names the user (see _page_names_user)
+    low    -- a status code, a redirect or a missing "not found" text alone,
+              a similar-name search, or a page that came with an error status
+    """
+    if has_profile_data:
+        return "high"
+    is_ok = status_code is not None and 200 <= status_code < 300
+    if not is_ok or site.similar_search:
+        return "low"
+    marker_required = site.presense_strs and site.check_type in (
+        "message",
+        "response_url",
+    )
+    if marker_required:
+        # absenceStrs are consulted by the message check only
+        if site.absence_strs and site.check_type == "message":
+            return "high"
+        return "medium"
+    if _page_names_user(html_text, username):
+        return "medium"
+    return "low"
+
+
 def process_site_result(
     response, query_notify, logger, results_info: SiteResult, site: MaigretSite
 ):
@@ -911,7 +1039,7 @@ def process_site_result(
             site.stats["presense_flag"] = None
         else:
             for presense_flag in presense_flags:
-                if presense_flag in html_text:
+                if _marker_in(presense_flag, html_text, username):
                     is_presense_detected = True
                     site.stats["presense_flag"] = presense_flag
                     logger.debug(presense_flag)
@@ -960,7 +1088,10 @@ def process_site_result(
     elif check_type == "message":
         # Checks if the error message is in the HTML
         is_absence_detected = any(
-            [(absence_flag in html_text) for absence_flag in site.absence_strs]
+            [
+                _marker_in(absence_flag, html_text, username)
+                for absence_flag in site.absence_strs
+            ]
         )
         if not is_absence_detected and is_presense_detected:
             result = build_result(MaigretCheckStatus.CLAIMED)
@@ -1009,7 +1140,7 @@ def process_site_result(
         and result.status == MaigretCheckStatus.CLAIMED
         and not _is_search_site
     ):
-        extracted_ids_data = extract_ids_data(html_text, logger, site)
+        extracted_ids_data = extract_ids_data(html_text, logger, site, url_probe)
         if extracted_ids_data:
             new_usernames = parse_usernames(extracted_ids_data, logger)
             results_info = update_results_info(
@@ -1058,6 +1189,15 @@ def process_site_result(
                 for item in evidence:
                     merged.setdefault(item.field, item.value)
                 result.ids_data = merged
+    # 上游的 confidence 是 "high"/"medium"/"low" 三档字符串；中文站策展规则
+    # 的判定层给的是 0~1 的数值置信度（报告与续跑记录都按数值消费）。
+    # 已经被 cn 判定接管并写入数值时保留数值，其余情况沿用上游分档。
+    if result.status == MaigretCheckStatus.CLAIMED and not isinstance(
+        result.confidence, (int, float)
+    ):
+        result.confidence = get_confidence(
+            site, status_code, bool(extracted_ids_data), html_text, username
+        )
 
     # Save status of request
     results_info["status"] = result
@@ -1071,9 +1211,14 @@ def process_site_result(
 
 
 def format_payload(value: Any, username: str) -> Any:
-    """Substitute {username} in request payload strings, including nested ones."""
+    """Substitute {username} in request payload strings, including nested ones.
+
+    A plain replace, not str.format: a payload string can carry other braces
+    (raw JSON, a regex, a template for some other tool), and str.format would
+    raise on them and sink the site check.
+    """
     if isinstance(value, str):
-        return value.format(username=username)
+        return value.replace("{username}", username)
     if isinstance(value, dict):
         return {k: format_payload(v, username) for k, v in value.items()}
     if isinstance(value, list):
@@ -1117,7 +1262,7 @@ def make_site_result(
 
     # URL of user on site (if it exists)
     url = site.url.format(
-        urlMain=site.url_main, urlSubpath=site.url_subpath, username=quote(username)
+        urlMain=site.url_main, urlSubpath=site.url_subpath, username=quote_username(username)
     )
 
     # workaround to prevent slash errors
@@ -1144,6 +1289,7 @@ def make_site_result(
         checker = CurlCffiChecker(
             logger=logger,
             browser_emulate='chrome',
+            cookie_jar=options.get('curl_cookie_jar'),
             proxy=options.get('proxy'),
         )
     else:
@@ -1217,11 +1363,10 @@ def make_site_result(
             url_probe = url_probe.format(
                 urlMain=site.url_main,
                 urlSubpath=site.url_subpath,
-                username=quote(username),
+                username=quote_username(username),
             )
 
-        for k, v in site.get_params.items():
-            url_probe += f"&{k}={v}"
+        url_probe = _append_get_params(url_probe, site.get_params)
 
         results_site["url_probe"] = url_probe
 
@@ -1270,6 +1415,23 @@ def make_site_result(
     return results_site
 
 
+def _activation_proxy(checker) -> Optional[str]:
+    """Proxy for an activation follow-up request, in python_socks spelling.
+
+    The checker's own proxy is the route the profile check just used, and
+    the activation request must take the same exit: an IP-bound token or
+    cookie minted through a different route can fail the retried check, and
+    a direct fallback exposes the caller's address. CurlCffiChecker stores
+    the libcurl spelling, so translate it back for python_socks. Checkers
+    without a proxy (webgate, mocks) return None and the activator keeps
+    environment routing.
+    """
+    proxy = getattr(checker, 'proxy', None)
+    if isinstance(checker, CurlCffiChecker):
+        proxy = normalize_proxy_scheme(proxy, PYTHON_SOCKS_TRANSPORT)
+    return proxy
+
+
 async def check_site_for_username(
     site, username, options: Dict[str, Any], logger, query_notify, *args, **kwargs
 ) -> Tuple[str, SiteResult]:
@@ -1310,6 +1472,7 @@ async def check_site_for_username(
                     url=checker.url,
                     timeout=options['timeout'],
                     html=html_text,
+                    proxy=_activation_proxy(checker),
                 )
             except AttributeError:
                 logger.warning(
@@ -1321,6 +1484,11 @@ async def check_site_for_username(
                     f"Failed activation {method} for site {site.name}: {str(e)}",
                     exc_info=True,
                 )
+                # The activation is what the site needs before it answers for
+                # this username, so a failed one is evidence of nothing: the
+                # response that asked for it is not a "not found". Report the
+                # failure instead of matching against that response.
+                response = None, 0, CheckError("Activation", str(e))
             else:
                 merged = dict(checker.headers or {})
                 merged.update(site.headers)
@@ -1362,21 +1530,31 @@ async def check_site_for_username(
             # 头像只是锦上添花，任何失败都不该影响这次扫描的结论。
             logger.debug("站点 %s 头像指纹计算失败：%s", site.name, exc)
 
-    if (
-        options.get('enrich')
-        and response_result.get('status')
-        and response_result['status'].status == MaigretCheckStatus.CLAIMED
-    ):
-        await run_url_mutations(
-            checker=checker,
-            site=site,
-            results_info=response_result,
-            options=options,
-            logger=logger,
-            query_notify=query_notify,
-        )
+    # The executor may stop waiting during optional enrichment. Keep its
+    # fallback in sync with the primary result so a confirmed profile is not
+    # replaced by UNKNOWN merely because a secondary request is slow.
+    result_container = kwargs.get('result_container', response_result)
+    result_container.update(response_result)
+    response_result = result_container
 
-    query_notify.update(response_result['status'], site.similar_search)
+    try:
+        if (
+            options.get('enrich')
+            and response_result.get('status')
+            and response_result['status'].status == MaigretCheckStatus.CLAIMED
+        ):
+            await run_url_mutations(
+                checker=checker,
+                site=site,
+                results_info=response_result,
+                options=options,
+                logger=logger,
+                query_notify=query_notify,
+            )
+    finally:
+        # Include completed enrichment data on success, and still report the
+        # established primary result if enrichment is cancelled at the deadline.
+        query_notify.update(response_result['status'], site.similar_search)
 
     return site.name, response_result
 
@@ -1566,6 +1744,9 @@ async def maigret(
                        there was an HTTP error when checking for existence.
     """
 
+    if retries < 0:
+        raise ValueError("Retries must be zero or greater")
+
     # notify caller that we are starting the query.
     if not query_notify:
         query_notify = Mock()
@@ -1577,7 +1758,30 @@ async def maigret(
     # 否则同一个进程里第二次扫描会一开始就没额度（web 界面、脚本批量调用都会踩）。
     reset_escalations()
 
+    # A name with a "." or ".." segment cannot be asked about: every HTTP
+    # client resolves the segment as a path step, so ".." reaches the site
+    # root and "a/../b" reaches "/b" while the report still prints the name's
+    # own URL. No account is named that, so refuse it before any request. This
+    # is the entry point the CLI, the web app and --submit all go through.
+    if id_type == "username" and has_dot_segment(username):
+        logger.warning(
+            f'Skip a search by username "{username}": a "." or ".." path '
+            'segment is resolved as a path step, so the request would leave '
+            'the profile path. Nothing was requested.'
+        )
+        return {}
+
     cookie_jar = load_cookie_jar(cookies, logger)
+    # curl_cffi 的 TLS 指纹站点要一个 stdlib CookieJar。内存直传的 jar
+    # 无法转交，只有磁盘上的 Netscape 文件才额外读一份；失败不影响主流程。
+    curl_cookie_jar = None
+    if isinstance(cookies, (str, os.PathLike)) and os.path.exists(cookies):
+        try:
+            curl_cookie_jar = MozillaCookieJar(str(cookies))
+            curl_cookie_jar.load(ignore_discard=True, ignore_expires=True)
+        except Exception as exc:
+            logger.warning("读取 curl 用 cookie 文件失败，TLS 指纹站点将不带登录态：%s", exc)
+            curl_cookie_jar = None
 
     def clearweb_checker():
         return SimpleAiohttpChecker(
@@ -1599,7 +1803,9 @@ async def maigret(
         )
 
     def dns_checker():
-        if not check_domains:
+        # DNS lookups go to the system resolver and cannot be carried by the
+        # proxy, so making them would disclose the username outside of it.
+        if not check_domains or proxy:
             return CheckerMock()
         return AiodnsDomainResolver(logger=logger)  # type: ignore
 
@@ -1618,6 +1824,7 @@ async def maigret(
     # make options objects for all the requests
     options: Dict[str, Any] = {}
     options["cookies"] = cookie_jar
+    options["curl_cookie_jar"] = curl_cookie_jar
     options["checkers"] = {
         '': clearweb_checker,
         'tor': tor_checker,
@@ -1715,6 +1922,7 @@ async def maigret(
                 [site, username, options, logger, query_notify],
                 {
                     'default': (sitename, default_result),
+                    'result_container': default_result,
                     'retry': retries - attempts + 1,
                     'keywords': keywords,
                 },
@@ -1807,6 +2015,8 @@ def timeout_check(value):
         timeout = float(value)
     except ValueError:
         raise ArgumentTypeError(f"Timeout '{value}' must be a number.")
+    if not math.isfinite(timeout):
+        raise ArgumentTypeError(f"Timeout '{value}' must be a finite number.")
     if timeout <= 0:
         raise ArgumentTypeError(f"Timeout '{value}' must be greater than 0.0s.")
     return timeout
@@ -2144,8 +2354,21 @@ def _cn_extract_fields(site) -> list:
     return list(spec.extract or [])
 
 
-def extract_ids_data(html_text, logger, site) -> Dict:
+@functools.lru_cache(maxsize=None)
+def _takes_request_url(func) -> bool:
     try:
+        return "request_url" in inspect.signature(func).parameters
+    except (TypeError, ValueError):
+        return False
+
+
+def extract_ids_data(html_text, logger, site, url=None) -> Dict:
+    # socid_extractor 0.1.2 added request_url: schemes that query a search API
+    # (e.g. Flarum's /api/users?filter[q]=) need it to pick the exact match out
+    # of the results. 0.1.1, still allowed by the pin, has no such argument.
+    try:
+        if url and _takes_request_url(extract):
+            return extract(html_text, request_url=url)
         return extract(html_text)
     except Exception as e:
         logger.warning(f"Error while parsing {site.name}: {e}", exc_info=True)
@@ -2163,6 +2386,19 @@ def _domain_tail(host: str) -> str:
 def _canonical_url(url: str) -> tuple:
     p = urlparse(url or "")
     return (p.scheme.lower(), p.netloc.lower(), p.path.rstrip("/").lower())
+
+
+def _append_get_params(url: str, params: Dict[str, Any]) -> str:
+    """Append a site's get_params to a probe URL as a query string.
+
+    The first parameter starts the query with "?" when the URL has none yet;
+    always prefixing "&" folded the parameters into the path instead
+    (".../user/bob&a=1"), so the site never received them.
+    """
+    if not params:
+        return url
+    separator = "&" if "?" in url else "?"
+    return url + separator + "&".join(f"{k}={v}" for k, v in params.items())
 
 
 async def run_url_mutations(checker, site, results_info, options, logger, query_notify=None) -> None:
@@ -2270,7 +2506,7 @@ async def run_url_mutations(checker, site, results_info, options, logger, query_
                 )
                 continue
 
-            extra = extract_ids_data(html_text, logger, site)
+            extra = extract_ids_data(html_text, logger, site, mut_url)
             if not extra:
                 notify(
                     f"{site.name}: {mut_url} → status={status_code}, "
@@ -2344,6 +2580,10 @@ def parse_usernames(extracted_ids_data, logger) -> Dict:
             except Exception as e:
                 logger.warning(e)
         elif k in SUPPORTED_IDS:
+            # an extractor field that is present but empty is not a target
+            if v is None or (isinstance(v, str) and not v.strip()):
+                logger.debug(f"Skipped empty value extracted under key {k!r}")
+                continue
             new_usernames[v] = k
     return new_usernames
 
@@ -2351,7 +2591,15 @@ def parse_usernames(extracted_ids_data, logger) -> Dict:
 def update_results_info(results_info, extracted_ids_data, new_usernames):
     results_info["ids_usernames"] = new_usernames
     links = ascii_data_display(extracted_ids_data.get("links", "[]"))
-    if "website" in extracted_ids_data:
-        links.append(extracted_ids_data["website"])
+    if isinstance(links, (list, tuple, set)):
+        links = list(links)
+    elif isinstance(links, str) and links.strip():
+        # a single link that is not a serialized list
+        links = [links.strip()]
+    else:
+        links = []
+    website = extracted_ids_data.get("website")
+    if isinstance(website, str) and website.strip() and website not in links:
+        links.append(website)
     results_info["ids_links"] = links
     return results_info

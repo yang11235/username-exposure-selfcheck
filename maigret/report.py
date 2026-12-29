@@ -5,15 +5,20 @@ import ipaddress
 import json
 import logging
 import os
+import re
 import socket
+import sys
 import tempfile
 import zipfile
-from datetime import datetime
-from typing import Dict, Any
+from datetime import datetime, timezone
+from typing import Dict, Any, Optional
 from urllib.parse import urlparse
 from xml.etree import ElementTree
 
-import xmind  # type: ignore[import-untyped]
+try:
+    import xmind  # type: ignore[import-untyped]
+except ImportError:  # optional: only the XMind report needs it
+    xmind = None
 from dateutil.tz import gettz
 from dateutil.parser import parse as parse_datetime_str
 from jinja2 import Template
@@ -21,12 +26,34 @@ from jinja2 import Template
 from .checking import SUPPORTED_IDS
 from .result import MaigretCheckStatus
 from .sites import MaigretDatabase
-from .utils import is_country_tag, CaseConverter, enrich_link_str
+from .utils import is_country_tag, CaseConverter, enrich_link_str, ascii_data_display
 
 logger = logging.getLogger(__name__)
 
 
 ADDITIONAL_TZINFO = {"CDT": gettz("America/Chicago")}
+
+
+def _parse_report_datetime(value):
+    """Parse a report timestamp into an aware datetime.
+
+    Values without a timezone are read as UTC so that they compare with
+    offset-aware values instead of raising TypeError. A value with no date
+    in it, such as a bare time ("10:30"), is rejected: dateutil would fill
+    in today's date and make it look like the newest timestamp. A value
+    without a year, such as "5 May", parses in year 1 and would look like
+    the oldest timestamp, so it is rejected too.
+    """
+    dt = parse_datetime_str(
+        str(value), default=datetime(1, 1, 1), tzinfos=ADDITIONAL_TZINFO
+    )
+    if dt.year == 1:
+        raise ValueError(f"No date in timestamp: {value!r}")
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt
+
+
 SUPPORTED_JSON_REPORT_FORMATS = [
     "simple",
     "ndjson",
@@ -37,19 +64,52 @@ UTILS
 """
 
 
+def _is_blank(value) -> bool:
+    return value is None or (
+        isinstance(value, (str, list, tuple, dict, set)) and not value
+    )
+
+
+def _as_list(value):
+    """A list socid_extractor returned as its repr ("['a', 'b']") becomes a list.
+
+    socid_extractor stringifies every field, so a list arrives as Python list
+    syntax; reports would print the brackets and quotes. Anything else, a
+    bracketed string that is not a list literal included, is returned as is.
+    """
+    if isinstance(value, str) and value.strip().startswith("["):
+        parsed = ascii_data_display(value.strip())
+        if isinstance(parsed, list):
+            return parsed
+    return value
+
+
+def _is_internal_field(name) -> bool:
+    """socid_extractor's own bookkeeping, e.g. "_extractor" (the scheme name)."""
+    return isinstance(name, str) and name.startswith("_")
+
+
 def filter_supposed_data(data):
     allowed_fields = ["fullname", "gender", "location", "age"]
 
     def _first(v):
         if isinstance(v, (list, tuple)):
-            return v[0] if v else ""
+            for item in v:
+                if not _is_blank(item):
+                    return item
+            return None
         return v
 
-    return {
-        CaseConverter.snake_to_title(k): _first(v)
-        for k, v in data.items()
-        if k in allowed_fields
-    }
+    result = {}
+    for k, v in data.items():
+        if k not in allowed_fields:
+            continue
+        value = _first(v)
+        # Fields the site returned empty carry no information; "Gender: None"
+        # and a bare "Location:" only add noise to the report.
+        if not _is_blank(value):
+            result[CaseConverter.snake_to_title(k)] = value
+    return result
 
 
 def sort_report_by_data_points(results):
@@ -90,6 +150,11 @@ PDF_EXTRA_HINT = (
     "PDF reports require the optional 'pdf' extra. "
     "Install it with: pip install 'maigret[pdf]'"
 )
+
+
+class PdfSupportUnavailable(RuntimeError):
+    """The optional PDF dependencies could not be imported."""
+
 
 # 1x1 transparent PNG substituted for any report image URL that isn't a safe
 # public http(s) resource (see _is_safe_report_image_url).
@@ -161,6 +226,8 @@ def make_pdf_link_callback(font_uri=None):
     而那些地址来自被抓取的页面，是攻击者可控的。按后缀放行等于给出一个
     "在 URL 末尾加 .ttf 就能让本机发请求"的绕过口。所以只放行**我们自己
     注入的那一个 URI**，逐字比较。
+
+    `proxy` 参数与上游对齐：本回调本来就不下载任何图片，走不走代理都一样。
     """
     if not font_uri:
         return _pdf_report_link_callback
@@ -173,13 +240,13 @@ def make_pdf_link_callback(font_uri=None):
     return callback
 
 
-def save_pdf_report(filename: str, context: dict):
+def save_pdf_report(filename: str, context: dict, proxy: Optional[str] = None):
     # Imported lazily so that users without the optional 'pdf' extra
     # can still import maigret.report and use other report formats.
     try:
         from xhtml2pdf import pisa  # type: ignore[import-untyped]
     except ImportError as e:
-        raise RuntimeError(PDF_EXTRA_HINT) from e
+        raise PdfSupportUnavailable(PDF_EXTRA_HINT) from e
 
     from .cn.fonts import find_cjk_font, inject_font_style, resource_policy
 
@@ -202,14 +269,19 @@ def save_pdf_report(filename: str, context: dict):
         # 连字体一起换掉的话，字体永远加载不到（表现为"注入成功但仍全是方块"）。
         font_uri = font_path.as_uri()
 
-    with open(filename, "w+b") as f:
-        with resource_policy(font_path):
-            pisa.pisaDocument(
-                io.StringIO(filled_template),
-                dest=f,
-                default_css=css,
-                link_callback=make_pdf_link_callback(font_uri),
-            )
+    # 先渲染到内存再落盘：直接打开目标文件会先截断它，渲染失败时旧报告就没了。
+    # 这是上游 #3624 的修复，与中文字体注入并行不悖。
+    buffer = io.BytesIO()
+    with resource_policy(font_path):
+        pisa.pisaDocument(
+            io.StringIO(filled_template),
+            dest=buffer,
+            default_css=css,
+            link_callback=make_pdf_link_callback(font_uri),
+        )
+
+    with open(filename, "wb") as f:
+        f.write(buffer.getvalue())
 
 
 def save_json_report(filename: str, username: str, results: dict, report_type: str):
@@ -431,6 +503,9 @@ def _build_maigret_graph(username_results: list, db: MaigretDatabase):
                         or k.startswith('is_')
                         or k.endswith('_at')
                         or k == 'image'
+                        # Shared by every account the same scheme parsed, so
+                        # its node would link unrelated people.
+                        or _is_internal_field(k)
                     ):
                         continue
 
@@ -445,16 +520,27 @@ def _build_maigret_graph(username_results: list, db: MaigretDatabase):
                         if isinstance(v, str) and v.startswith('['):
                             try:
                                 v_data = ast.literal_eval(v)
-                            except Exception as e:
-                                logging.error(e)
-                                continue
+                            except (
+                                ValueError,
+                                SyntaxError,
+                                MemoryError,
+                                RecursionError,
+                                TypeError,
+                            ):
+                                # Text that merely starts with "[" (a bio like
+                                # "[dev] ...") is an ordinary value, not a list.
+                                # A repr holding an unhashable value inside a set
+                                # raises TypeError from the literal parse.
+                                v_data = v
 
                         if isinstance(v_data, list):
-                            list_node_name = graph.add_node(k, site_base_url)
+                            list_node_name = graph.add_node(k, v_data)
                             processed_values[value_key] = list_node_name
                             for vv in v_data:
-                                data_node_name = graph.add_node(vv, site_base_url)
-                                graph.link(list_node_name, data_node_name, 'List item')
+                                data_node_name = graph.add_node(k, vv)
+                                graph.link(
+                                    list_node_name, data_node_name, 'Extracted value'
+                                )
 
                                 if isinstance(vv, str):
                                     add_ids = {
@@ -607,14 +693,44 @@ def get_plaintext_report(context: dict) -> str:
     return output.strip()
 
 
+_MD_TEXT_ESCAPE = re.compile(r"([\\`\[\]<])")
+_MD_URL_ENCODE = {
+    " ": "%20", "(": "%28", ")": "%29", "[": "%5B", "]": "%5D",
+    "<": "%3C", ">": "%3E", "`": "%60", "\\": "%5C",
+}
+
+
+def _md_plain(value) -> str:
+    """Collapse line breaks and escape Markdown characters in a short text."""
+    return _MD_TEXT_ESCAPE.sub(r"\\\1", " ".join(str(value).split()))
+
+
+def _md_code(value) -> str:
+    """Wrap a text in a code span that a backtick inside it cannot close."""
+    text = " ".join(str(value).split())
+    longest = max((len(run) for run in re.findall(r"`+", text)), default=0)
+    fence = "`" * (longest + 1)
+    pad = " " if text.startswith("`") or text.endswith("`") else ""
+    return f"{fence}{pad}{text}{pad}{fence}"
+
+
 def _md_format_value(value) -> str:
-    """Format a value for Markdown output, detecting links."""
+    """Format a value for Markdown output, detecting links.
+
+    Values come from remote profile pages, so they are untrusted: a line
+    break would start a new Markdown block, and brackets, parentheses or
+    backticks would change how the rest of the line renders. Links keep
+    working, with the characters that end a link destination encoded.
+    """
+    value = _as_list(value)
     if isinstance(value, list):
-        return ", ".join(str(v) for v in value)
-    s = str(value)
-    if s.startswith("http://") or s.startswith("https://"):
-        return f"[{s}]({s})"
-    return s
+        return ", ".join(_md_format_value(v) for v in value)
+    s = " ".join(str(value).split())
+    text = _MD_TEXT_ESCAPE.sub(r"\\\1", s)
+    if re.match(r"^https?://", s):
+        dest = "".join(_MD_URL_ENCODE.get(c, c) for c in s)
+        return f"[{text}]({dest})"
+    return text
 
 
 def generate_markdown_report(context: dict, run_info: dict = None) -> str:
@@ -629,6 +745,7 @@ def generate_markdown_report(context: dict, run_info: dict = None) -> str:
     # Collect ALL values for key fields across all accounts
     all_fields: Dict[str, list] = {}
     last_seen = None
+    last_seen_dt = None
     for _, _, data in results:
         for _, v in data.items():
             if not v.get("found") or v.get("is_similar"):
@@ -646,17 +763,28 @@ def generate_markdown_report(context: dict, run_info: dict = None) -> str:
                     val = ids_data.get(src)
                     if val:
                         all_fields.setdefault(out_field, [])
-                        val_str = str(val)
-                        if val_str not in all_fields[out_field]:
-                            all_fields[out_field].append(val_str)
+                        # A list value is several values, not one "['a', 'b']"
+                        for item in val if isinstance(val, list) else [val]:
+                            val_str = str(item)
+                            if not _is_blank(item) and val_str not in all_fields[out_field]:
+                                all_fields[out_field].append(val_str)
             # Track last_seen
             for ts_field in ("last_online", "latest_activity_at", "updated_at"):
                 ts = ids_data.get(ts_field)
-                if ts and (last_seen is None or str(ts) > str(last_seen)):
-                    last_seen = ts
+                if not ts:
+                    continue
+                try:
+                    ts_dt = _parse_report_datetime(ts)
+                    if last_seen_dt is None or ts_dt > last_seen_dt:
+                        last_seen, last_seen_dt = ts, ts_dt
+                except Exception:
+                    if last_seen_dt is None and (
+                        last_seen is None or str(ts) > str(last_seen)
+                    ):
+                        last_seen = ts
 
     lines = []
-    lines.append(f"# 用户名 {username} 的检索报告\n")
+    lines.append(f"# 用户名 {_md_plain(username)} 的检索报告\n")
 
     # Generated line with run info
     gen_line = f"生成于 {generated_at}，工具 [Maigret](https://github.com/soxoj/maigret)"
@@ -672,13 +800,13 @@ def generate_markdown_report(context: dict, run_info: dict = None) -> str:
 
     # Summary
     lines.append("## 概要\n")
-    lines.append(f"{brief}\n")
+    lines.append(f"{_md_plain(brief)}\n")
 
     if all_fields:
         lines.append("**从账号中提取的信息：**\n")
         for field, values in all_fields.items():
             title = CaseConverter.snake_to_title(field)
-            lines.append(f"- {title}: {'; '.join(values)}")
+            lines.append(f"- {title}: {'; '.join(_md_format_value(v) for v in values)}")
         lines.append("")
 
     if countries:
@@ -692,7 +820,7 @@ def generate_markdown_report(context: dict, run_info: dict = None) -> str:
     if first_seen:
         lines.append(f"**首次出现：** {first_seen}")
     if last_seen:
-        lines.append(f"**最后出现：** {last_seen}")
+        lines.append(f"**最后出现：** {_md_format_value(last_seen)}")
     if first_seen or last_seen:
         lines.append("")
 
@@ -704,18 +832,22 @@ def generate_markdown_report(context: dict, run_info: dict = None) -> str:
             if not v.get("found") or v.get("is_similar"):
                 continue
 
-            lines.append(f"### {site_name}\n")
-            lines.append(f"- **URL:** [{v.get('url_user', '')}]({v.get('url_user', '')})")
+            lines.append(f"### {_md_plain(site_name)}\n")
+            lines.append(f"- **URL:** {_md_format_value(v.get('url_user', ''))}")
 
             tags = v.get("status") and v["status"].tags or []
             if tags:
-                lines.append(f"- **Tags:** {', '.join(tags)}")
+                lines.append(f"- **Tags:** {_md_format_value(list(tags))}")
                 lines.append("")
 
             ids_data = v.get("ids_data", {})
             if ids_data:
                 for field, value in ids_data.items():
-                    if field == "image":
+                    if (
+                        field == "image"
+                        or _is_internal_field(field)
+                        or _is_blank(value)
+                    ):
                         continue
                     title = CaseConverter.snake_to_title(field)
                     lines.append(f"- {title}: {_md_format_value(value)}")
@@ -725,7 +857,7 @@ def generate_markdown_report(context: dict, run_info: dict = None) -> str:
     # Possible false positives
     lines.append("## Possible false positives\n")
     lines.append(
-        f"This report was generated by searching for accounts matching the username `{username}`. "
+        f"This report was generated by searching for accounts matching the username {_md_code(username)}. "
         f"Accounts listed above may belong to different people who happen to use the same "
         f"or similar username. Results without extracted personal information could contain "
         f"some false positive findings. Always verify findings before drawing conclusions.\n"
@@ -779,7 +911,44 @@ def generate_report_template(is_pdf: bool):
     template = Template(template_content, autoescape=True)
     template.globals["title"] = CaseConverter.snake_to_title  # type: ignore
     template.globals["detect_link"] = enrich_link_str  # type: ignore
+    template.globals["as_list"] = _as_list  # type: ignore
+    template.globals["is_internal_field"] = _is_internal_field  # type: ignore
     return template, css_content
+
+
+COUNTRY_FIELDS = ("country", "country_code", "locale")
+
+
+def _country_tag(pycountry, value) -> Optional[str]:
+    """Lowercase ISO 3166 alpha-2 code for an extracted country-like value.
+
+    Accepts a country name, a two-letter code or a locale such as "en_US" or
+    "pt-BR" (the region part is used). Returns None when nothing matches.
+    """
+    if isinstance(value, (list, tuple)):
+        value = value[0] if value else None
+    if not isinstance(value, str) or not value.strip():
+        return None
+    value = value.strip()
+
+    try:
+        locale_match = re.fullmatch(r"[a-zA-Z]{2,3}[_-]([a-zA-Z]{2})", value)
+        if locale_match:
+            value = locale_match.group(1)
+        if is_country_tag(value):
+            country = pycountry.countries.get(alpha_2=value)
+        else:
+            # An exact name comes first: the fuzzy search also scores
+            # subdivision names, and puts Nigeria (it has a Niger State)
+            # above Niger.
+            try:
+                country = pycountry.countries.lookup(value)
+            except LookupError:
+                country = pycountry.countries.search_fuzzy(value)[0]
+        return country.alpha_2.lower() if country else None
+    except Exception as e:
+        logging.debug("Pycountry exception: %s", str(e), exc_info=True)
+        return None
 
 
 def generate_report_context(username_results: list):
@@ -821,9 +990,7 @@ def generate_report_context(username_results: list):
                     # and poison every later comparison, so the report
                     # displayed it instead of the earliest real date.
                     try:
-                        new_time = parse_datetime_str(
-                            created_at, tzinfos=ADDITIONAL_TZINFO
-                        )
+                        new_time = _parse_report_datetime(created_at)
                         if first_seen_dt is None or new_time < first_seen_dt:
                             first_seen_dt = new_time
                             first_seen = created_at
@@ -842,20 +1009,10 @@ def generate_report_context(username_results: list):
                         supposed_data[field] = []
                     supposed_data[field].append(v)
                     # suppose country
-                    if k in ["country", "locale"]:
-                        try:
-                            if is_country_tag(v):
-                                country = pycountry.countries.get(alpha_2=v)
-                                tag = country.alpha_2.lower()  # type: ignore[union-attr]
-                            else:
-                                tag = pycountry.countries.search_fuzzy(v)[
-                                    0
-                                ].alpha_2.lower()  # type: ignore[attr-defined]
+                    if k in COUNTRY_FIELDS:
+                        tag = _country_tag(pycountry, v)
+                        if tag:
                             tags[tag] = tags.get(tag, 0) + 1
-                        except Exception as e:
-                            logging.debug(
-                                "Pycountry exception: %s", str(e), exc_info=True
-                            )
 
             new_usernames = dictionary.get("ids_usernames")
             if new_usernames:
@@ -926,6 +1083,8 @@ def generate_csv_report(username: str, results: dict, csvfile):
         ]
     )
     for site in results:
+        if results[site].get("is_similar"):
+            continue
         status = 'Unknown'
         result_status = results[site].get("status")
         error_reason = _get_result_error_reason(result_status)
@@ -967,6 +1126,8 @@ def generate_txt_report(username: str, results: dict, file):
     exists_counter = 0
     for website_name in results:
         dictionary = results[website_name]
+        if dictionary.get("is_similar"):
+            continue
         if (
             dictionary.get("status")
             and dictionary["status"].status == MaigretCheckStatus.CLAIMED
@@ -974,6 +1135,41 @@ def generate_txt_report(username: str, results: dict, file):
             exists_counter += 1
             file.write(dictionary["url_user"] + "\n")
     file.write(f"Total Websites Username Detected On : {exists_counter}")
+
+
+# Keys of a per-site result that exist only while the scan runs. They are not
+# part of a report, and one of them cannot be serialized at all: `cookies`
+# holds the aiohttp CookieJar of the run, so with --cookies-jar-file and a
+# cookie matching the site, json.dumps raised
+# "TypeError: Object of type CookieJar is not JSON serializable" and the whole
+# report was lost after the scan had finished.
+_INTERNAL_RESULT_FIELDS = ("cookies", "future", "checker")
+
+
+def _result_for_json(site_result: dict) -> dict:
+    """The reportable part of one per-site result, ready for json.dumps."""
+    data = {
+        key: value
+        for key, value in site_result.items()
+        if key not in _INTERNAL_RESULT_FIELDS
+    }
+
+    data["status"] = data["status"].json()
+
+    # A result built by the web interface's streaming notifier carries the site
+    # object only when the site is known to it; a missing entry is not a reason
+    # to lose the whole report.
+    site = data.get("site")
+    if site is not None:
+        data["site"] = site.json
+
+    # An unranked site is given sys.maxsize so it sorts last (see
+    # MaigretSite.__init__). That is a sort key, not a popularity rank, and
+    # reporting it made every such account claim a rank of 9223372036854775807.
+    if data.get("rank") == sys.maxsize:
+        data["rank"] = None
+
+    return data
 
 
 def generate_json_report(username: str, results: dict, file, report_type):
@@ -988,12 +1184,7 @@ def generate_json_report(username: str, results: dict, file, report_type):
         if site_result["status"].status != MaigretCheckStatus.CLAIMED:
             continue
 
-        data = dict(site_result)
-        data["status"] = data["status"].json()
-        data["site"] = data["site"].json
-        for field in ["future", "checker"]:
-            if field in data:
-                del data[field]
+        data = _result_for_json(site_result)
 
         if is_report_per_line:
             data["sitename"] = sitename
@@ -1116,13 +1307,38 @@ def _normalize_xmind_archive(filename):
 
 
 def save_xmind_report(filename, username, results):
-    if os.path.exists(filename):
-        os.remove(filename)
-    workbook = xmind.load(filename)
-    sheet = workbook.getPrimarySheet()
-    design_xmind_sheet(sheet, username, results)
-    xmind.save(workbook, path=filename)
-    _normalize_xmind_archive(filename)
+    if xmind is None:
+        raise RuntimeError(
+            "The XMind report needs the optional 'XMind' package "
+            "(pip install XMind); it is not installed"
+        )
+
+    # Start with a fresh workbook, but keep the previous report until the new
+    # archive has been saved, normalized and validated successfully.
+    report_path = os.path.abspath(os.fspath(filename))
+    with tempfile.TemporaryDirectory(
+        prefix=f'.{os.path.basename(report_path)}.', dir=os.path.dirname(report_path)
+    ) as staging_dir:
+        staging_path = os.path.join(staging_dir, os.path.basename(report_path))
+        workbook = xmind.load(staging_path)
+        sheet = workbook.getPrimarySheet()
+        design_xmind_sheet(sheet, username, results)
+        xmind.save(workbook, path=staging_path)
+        _normalize_xmind_archive(staging_path)
+        os.replace(staging_path, report_path)
+
+
+_XML_ILLEGAL_CHARS = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
+
+
+def _xmind_text(value) -> str:
+    """Text for an XMind title or label.
+
+    XMind stores them in XML, which cannot carry most control characters. A
+    scraped bio with one in it left content.xml not well-formed and the whole
+    .xmind file unreadable, so they are dropped.
+    """
+    return _XML_ILLEGAL_CHARS.sub("", str(value))
 
 
 def add_xmind_subtopic(userlink, k, v, supposed_data):
@@ -1131,16 +1347,16 @@ def add_xmind_subtopic(userlink, k, v, supposed_data):
     if field not in supposed_data:
         supposed_data[field] = []
     supposed_data[field].append(v)
-    currentsublabel.setTitle("%s: %s" % (k, v))
+    currentsublabel.setTitle(_xmind_text("%s: %s" % (k, v)))
 
 
 def design_xmind_sheet(sheet, username, results):
     alltags: Dict[str, Any] = {}
     supposed_data: Dict[str, Any] = {}
 
-    sheet.setTitle("%s Analysis" % (username))
+    sheet.setTitle(_xmind_text("%s Analysis" % (username)))
     root_topic1 = sheet.getRootTopic()
-    root_topic1.setTitle("%s" % (username))
+    root_topic1.setTitle(_xmind_text(username))
 
     undefinedsection = root_topic1.addSubTopic()
     undefinedsection.setTitle("Undefined")
@@ -1149,6 +1365,9 @@ def design_xmind_sheet(sheet, username, results):
 
     for website_name in results:
         dictionary = results[website_name]
+        if dictionary.get("is_similar"):
+            continue
+
         result_status = dictionary.get("status")
         if not result_status or result_status.status != MaigretCheckStatus.CLAIMED:
             error_reason = _get_result_error_reason(result_status)
@@ -1160,9 +1379,9 @@ def design_xmind_sheet(sheet, username, results):
                 error_section.setTitle("Errors")
 
             userlink = error_section.addSubTopic()
-            userlink.setTitle(f"{website_name}: {error_reason}")
+            userlink.setTitle(_xmind_text(f"{website_name}: {error_reason}"))
             if dictionary.get("url_user"):
-                userlink.addLabel(dictionary["url_user"])
+                userlink.addLabel(_xmind_text(dictionary["url_user"]))
             continue
 
         stripped_tags = list(map(lambda x: x.strip(), result_status.tags))
@@ -1174,7 +1393,7 @@ def design_xmind_sheet(sheet, username, results):
         for tag in normalized_tags:
             if tag not in alltags:
                 tagsection = root_topic1.addSubTopic()
-                tagsection.setTitle(tag)
+                tagsection.setTitle(_xmind_text(tag))
                 alltags[tag] = tagsection
             # 本地补丁：标签已存在时必须**复用**那一节。
             # 原实现对已存在的标签直接 `continue`，`category` 停在 None，
@@ -1185,11 +1404,14 @@ def design_xmind_sheet(sheet, username, results):
 
         section = alltags[category] if category else undefinedsection
         userlink = section.addSubTopic()
-        userlink.addLabel(result_status.site_url_user)
+        userlink.addLabel(_xmind_text(result_status.site_url_user))
 
         ids_data = result_status.ids_data or {}
         for k, v in ids_data.items():
+            if _is_internal_field(k):
+                continue
             # suppose target data
+            v = _as_list(v)
             if isinstance(v, list):
                 for currentval in v:
                     add_xmind_subtopic(userlink, k, currentval, supposed_data)
@@ -1203,4 +1425,4 @@ def design_xmind_sheet(sheet, username, results):
         undefinedsection.setTitle("SUPPOSED DATA")
         for k, v in filtered_supposed_data.items():
             currentsublabel = undefinedsection.addSubTopic()
-            currentsublabel.setTitle("%s: %s" % (k, v))
+            currentsublabel.setTitle(_xmind_text("%s: %s" % (k, v)))

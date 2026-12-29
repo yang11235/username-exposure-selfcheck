@@ -22,6 +22,7 @@ from maigret.report import (
     sort_report_by_data_points,
     _md_format_value,
     generate_csv_report,
+    generate_markdown_report,
     generate_txt_report,
     save_csv_report,
     save_txt_report,
@@ -479,6 +480,14 @@ def test_generate_csv_report():
     ]
 
 
+def test_generate_csv_report_skips_similar():
+    csvfile = StringIO()
+    generate_csv_report('test', _results_with_similar(), csvfile)
+
+    rows = csvfile.getvalue().splitlines()[1:]
+    assert [row.split(',')[1] for row in rows] == ['GitHub']
+
+
 def test_generate_csv_report_broken():
     csvfile = StringIO()
     generate_csv_report('test', BROKEN_RESULTS, csvfile)
@@ -565,7 +574,7 @@ def test_build_graph_accepts_non_string_identity_values():
     assert 'age: 30' in graph
     assert 'verified: True' in graph
     assert "metadata: {'source': 'api'}" in graph
-    assert '1234: ExampleSite' in graph
+    assert 'aliases: 1234' in graph
     assert 'username: alias' in graph
     assert graph.has_edge('account: https://example.com/user', 'age: 30')
     assert not any(str(node).startswith('image:') for node in graph)
@@ -580,6 +589,28 @@ def test_generate_txt_report():
 
     assert data == [
         'https://www.github.com/test\n',
+        'Total Websites Username Detected On : 1',
+    ]
+
+
+def _results_with_similar():
+    status = copy.deepcopy(GOOD_RESULT)
+    status.site_url_user = 'https://other.com/search?q=test'
+    similar = {
+        **EXAMPLE_RESULTS['GitHub'],
+        'url_user': status.site_url_user,
+        'is_similar': True,
+        'status': status,
+    }
+    return {**EXAMPLE_RESULTS, 'Similar': similar}
+
+
+def test_generate_txt_report_skips_similar():
+    txtfile = StringIO()
+    generate_txt_report('test', _results_with_similar(), txtfile)
+
+    assert txtfile.getvalue().splitlines() == [
+        'https://www.github.com/test',
         'Total Websites Username Detected On : 1',
     ]
 
@@ -688,6 +719,41 @@ def test_save_xmind_report_groups_every_site_under_a_shared_tag(tmp_path):
         'https://gitlab.com/test',
     ]
     assert by_title['Undefined'] == []
+
+
+def test_save_xmind_report_skips_similar(tmp_path):
+    filename = str(tmp_path / 'similar.xmind')
+    results = _results_with_similar()
+    failed = copy.deepcopy(results['Similar'])
+    failed['status'].status = MaigretCheckStatus.UNKNOWN
+    failed['status'].error = CheckError('Connecting failure')
+    results['Failed similar'] = failed
+    save_xmind_report(filename, 'test', results)
+
+    topics = xmind.load(filename).getPrimarySheet().getData()['topic']['topics']
+    labels = [
+        site['label'] for section in topics for site in section.get('topics') or []
+    ]
+    assert labels == ['https://www.github.com/test']
+
+
+def test_save_xmind_report_adds_a_subtopic_for_each_list_value(tmp_path):
+    filename = str(tmp_path / 'lists.xmind')
+    results: dict = copy.deepcopy(EXAMPLE_RESULTS)
+    # socid_extractor returns every field as a string
+    results['GitHub']['status'].ids_data = {
+        'links': "['https://a.example', 'https://b.example']",
+        'bio': '[dev] at home',
+    }
+    save_xmind_report(filename, 'test', results)
+
+    topics = xmind.load(filename).getPrimarySheet().getData()['topic']['topics']
+    account = next(t for t in topics if t['title'] == 'test_tag')['topics'][0]
+    assert [t['title'] for t in account['topics']] == [
+        'links: https://a.example',
+        'links: https://b.example',
+        'bio: [dev] at home',
+    ]
 
 
 def test_xmind_report_has_complete_manifest_and_valid_zip(tmp_path):
@@ -1350,9 +1416,10 @@ def test_filter_supposed_data_scalar_values():
     }
 
 
-def test_filter_supposed_data_empty_list_yields_empty_string():
-    # Edge case: list value present but empty should not crash with IndexError.
-    assert filter_supposed_data({'fullname': []}) == {'Fullname': ''}
+def test_filter_supposed_data_empty_list_is_dropped():
+    # Edge case: list value present but empty should not crash with IndexError,
+    # and carries no information, so it is left out of the report.
+    assert filter_supposed_data({'fullname': []}) == {}
 
 
 def test_filter_supposed_data_mixed_values():
@@ -1389,9 +1456,47 @@ def test_md_format_value_list():
     assert _md_format_value(['a', 'b', 'c']) == 'a, b, c'
 
 
+def test_md_format_value_list_with_double_quotes():
+    # the YouTube extractor stores its links as JSON
+    assert _md_format_value('["https://a.example", "https://b.example"]') == (
+        "[https://a.example](https://a.example), [https://b.example](https://b.example)"
+    )
+
+
 def test_md_format_value_url():
     assert _md_format_value('https://example.com') == '[https://example.com](https://example.com)'
     assert _md_format_value('http://x.y') == '[http://x.y](http://x.y)'
+
+
+def test_md_format_value_keeps_untrusted_value_on_one_line():
+    assert _md_format_value('a\n\n# Heading') == 'a # Heading'
+    out = _md_format_value('https://x.y/a\n# H')
+    assert '\n' not in out
+    assert out == '[https://x.y/a # H](https://x.y/a%20#%20H)'
+
+
+def test_md_format_value_link_destination_cannot_end_early():
+    out = _md_format_value('https://a.com/x) [Click](https://evil.example/p')
+    # one link: text escaped, destination has no raw ")" "(" "[" "]" or space
+    dest = out[out.rindex('](') + 2:-1]
+    assert out.startswith('[') and out.endswith(')')
+    assert not any(c in dest for c in ' ()[]<>')
+    assert '\\[Click\\]' in out
+    assert _md_format_value('https://a.com/x]y') == '[https://a.com/x\\]y](https://a.com/x%5Dy)'
+
+
+def test_md_format_value_benign_parentheses_link_still_links():
+    assert _md_format_value('https://en.wikipedia.org/wiki/Foo_(bar)') == (
+        '[https://en.wikipedia.org/wiki/Foo_(bar)]'
+        '(https://en.wikipedia.org/wiki/Foo_%28bar%29)'
+    )
+
+
+def test_md_format_value_escapes_markup_in_text_and_lists():
+    assert _md_format_value(['a', '[b](c)']) == 'a, \\[b\\](c)'
+    assert _md_format_value('![i](https://e.x/i.png)') == '!\\[i\\](https://e.x/i.png)'
+    assert _md_format_value('`code` \\ x') == '\\`code\\` \\\\ x'
+    assert _md_format_value('<https://e.x>') == '\\<https://e.x>'
 
 
 def test_md_format_value_plain():
@@ -1504,6 +1609,70 @@ def test_save_markdown_report():
     assert '[https://example.com/profile](https://example.com/profile)' in content
 
 
+def test_markdown_summary_escapes_untrusted_profile_values():
+    context = _markdown_context_with_rich_ids()
+    ids_data = context['results'][0][2]['Github']['ids_data']
+    ids_data['fullname'] = 'Alice [x](https://evil.example)'
+    ids_data['location'] = 'Berlin\n## Injected heading'
+    ids_data['bio'] = 'line one\n\n# Fake section\n`code`'
+    ids_data['last_online'] = '2024-01-02\n- injected'
+
+    out = generate_markdown_report(context)
+    summary = out[out.index('## 概要'):out.index('## 命中的账号')]
+
+    assert '- Fullname: Alice \\[x\\](https://evil.example)' in summary
+    assert '- Location: Berlin ## Injected heading' in summary
+    assert '- Bio: line one # Fake section \\`code\\`' in summary
+    assert '**最后出现：** 2024-01-02 - injected' in summary
+    for line in summary.splitlines():
+        assert not line.startswith(('#', '## Injected', '- injected')) or line == '## 概要'
+
+
+def test_markdown_account_url_keeps_link_intact_for_special_characters():
+    context = _markdown_context_with_rich_ids()
+    site = context['results'][0][2]['Github']
+    site['url_user'] = 'https://example.com/u/alice(1) b'
+
+    out = generate_markdown_report(context)
+
+    assert '- **URL:** [https://example.com/u/alice(1) b](https://example.com/u/alice%281%29%20b)' in out
+
+
+def test_markdown_account_tags_are_escaped():
+    context = _markdown_context_with_rich_ids()
+    context['results'][0][2]['Github']['status'].tags = ['photo', 'x`y']
+
+    out = generate_markdown_report(context)
+
+    assert '- **Tags:** photo, x\\`y' in out
+
+
+def test_markdown_last_seen_compares_dates_not_strings():
+    context = _markdown_context_with_rich_ids()
+    data = context['results'][0][2]
+    data['Github']['ids_data']['last_online'] = 'Mon, 01 Jan 2024 10:00:00'
+    data['Gitlab'] = dict(
+        data['Github'], ids_data={'updated_at': '2024-05-01 10:00:00'}
+    )
+
+    out = generate_markdown_report(context)
+
+    assert '**最后出现：** 2024-05-01 10:00:00' in out
+
+
+def test_markdown_last_seen_reads_naive_dates_as_utc():
+    context = _markdown_context_with_rich_ids()
+    data = context['results'][0][2]
+    data['Github']['ids_data']['last_online'] = '2024-01-01T10:00:00Z'
+    data['Gitlab'] = dict(
+        data['Github'], ids_data={'last_online': '2025-06-01 10:00'}
+    )
+
+    out = generate_markdown_report(context)
+
+    assert '**最后出现：** 2025-06-01 10:00' in out
+
+
 def test_save_markdown_report_minimal_context():
     """No run_info, no first_seen — exercise the fallback branches."""
     filename = 'report_test_min.md'
@@ -1566,6 +1735,39 @@ def test_report_context_first_seen_ignores_unparseable_first_value():
         _username_results_with_created_at('garbage', '2020-01-01', '2019-05-05')
     )
     assert context['first_seen'] == '2019-05-05'
+def test_save_pdf_report_keeps_previous_file_when_rendering_fails(tmp_path):
+    pytest.importorskip('xhtml2pdf')
+    from unittest import mock
+    from xhtml2pdf import pisa
+
+    target = tmp_path / 'report.pdf'
+    target.write_bytes(b'previous report')
+    context = {
+        'username': 'alice',
+        'brief': 'b',
+        'results': [],
+        'first_seen': None,
+        'interests_tuple_list': [],
+        'countries_tuple_list': [],
+        'supposed_data': {},
+        'generated_at': '2024-01-02 10:00',
+    }
+
+    with mock.patch.object(pisa, 'pisaDocument', side_effect=RuntimeError('boom')):
+        with pytest.raises(RuntimeError):
+            save_pdf_report(str(target), context)
+
+    assert target.read_bytes() == b'previous report'
+def test_report_context_first_seen_compares_naive_and_aware_dates():
+    """A date with a timezone and one without must still be ordered, in any order."""
+    for dates in (
+        ('2021-03-02', '2020-01-01T00:00:00Z'),
+        ('2020-01-01T00:00:00Z', '2021-03-02'),
+    ):
+        context = generate_report_context(_username_results_with_created_at(*dates))
+        assert context['first_seen'] == '2020-01-01T00:00:00Z', dates
+
+
 def test_graph_skips_usernames_without_claimed_accounts(default_db):
     """A username with zero hits must not become a node.
 
@@ -1605,3 +1807,114 @@ def test_graph_keeps_usernames_with_claimed_accounts(default_db):
     assert 'alexaimephotographycars' in str(
         list(graph.nodes(data=True))
     ), 'a username with claimed accounts disappeared from the graph'
+
+
+def test_build_maigret_graph_keeps_going_on_an_unhashable_value():
+    """ast.literal_eval raises TypeError for a repr holding an unhashable value
+    inside a set; the field is kept as the text it is instead of ending the
+    graph."""
+    from maigret.report import _build_maigret_graph
+    from maigret.result import MaigretCheckResult, MaigretCheckStatus
+    from maigret.sites import MaigretDatabase
+
+    status = MaigretCheckResult(
+        'alice',
+        'Site',
+        'https://s/alice',
+        MaigretCheckStatus.CLAIMED,
+        ids_data={'profile': '[{[1]}]', 'name': 'Alice'},
+    )
+    results = [('alice', 'username', {'Site': {'status': status, 'url_user': 'https://s/alice'}})]
+    graph = _build_maigret_graph(results, MaigretDatabase())
+    assert 'profile: [{[1]}]' in graph.nodes
+    assert 'name: alice' in graph.nodes, 'the fields after the bad one are still read'
+def test_save_xmind_report_explains_missing_xmind_package(tmp_path, monkeypatch):
+    """XMind is optional: a missing package gives a clear error, not an import crash."""
+    monkeypatch.setattr('maigret.report.xmind', None)
+    with pytest.raises(RuntimeError, match="XMind"):
+        save_xmind_report(str(tmp_path / 'r.xmind'), 'u', {})
+
+
+
+def test_markdown_serialized_list_value_becomes_links():
+    context = _markdown_context_with_rich_ids()
+    ids = context['results'][0][2]['Github']['ids_data']
+    ids['links'] = "['https://a.example/x', 'https://b.example/y']"
+
+    out = generate_markdown_report(context)
+
+    assert (
+        '- Links: [https://a.example/x](https://a.example/x), '
+        '[https://b.example/y](https://b.example/y)'
+    ) in out
+
+def test_markdown_unparseable_list_text_stays_one_escaped_value():
+    context = _markdown_context_with_rich_ids()
+    ids = context['results'][0][2]['Github']['ids_data']
+    ids['links'] = "['https://a.example/x', "
+
+    out = generate_markdown_report(context)
+
+    assert "- Links: \\['https://a.example/x'," in out
+
+def test_markdown_username_cannot_break_heading_or_code_span():
+    context = _markdown_context_with_rich_ids()
+    context['username'] = 'al`ice\n## Injected'
+
+    out = generate_markdown_report(context)
+
+    assert '# 用户名 al\\`ice ## Injected 的检索报告' in out
+    assert 'matching the username ``al`ice ## Injected``.' in out
+    assert not any(line.startswith('## Injected') for line in out.splitlines())
+
+def test_markdown_site_heading_is_single_escaped_line():
+    context = _markdown_context_with_rich_ids()
+    data = context['results'][0][2]
+    data['Gi[t]\nhub'] = data.pop('Github')
+
+    out = generate_markdown_report(context)
+
+    assert '### Gi\\[t\\] hub' in out
+
+def test_md_format_value_unhashable_repr_does_not_raise():
+    """A repr holding an unhashable value inside a set raises TypeError from the
+    literal parse; the value is shown as the text it is instead."""
+    assert _md_format_value("['a', {['x']}]") == r"\['a', {​\['x'\]}\]".replace("\u200b", "")
+def _context_with_ids(ids_data):
+    results = _username_results_with_created_at(None)
+    for v in results[0][2].values():
+        v['status'].ids_data = ids_data
+        v['ids_data'] = ids_data
+    return generate_report_context(results)
+
+
+def test_reports_skip_socid_internal_fields():
+    """socid_extractor names the scheme it used in _extractor."""
+    context = _context_with_ids({'fullname': 'Jo Example', '_extractor': 'phpBB'})
+
+    pages = [generate_markdown_report(context)]
+    for is_pdf in (False, True):
+        template, css = generate_report_template(is_pdf=is_pdf)
+        pages.append(template.render(css=css, **context))
+
+    for page in pages:
+        assert 'Jo Example' in page
+        assert 'xtractor' not in page
+        assert 'phpBB' not in page
+
+
+@pytest.mark.parametrize('is_pdf', [False, True])
+def test_html_and_pdf_reports_show_socid_list_strings_as_lists(is_pdf):
+    """socid_extractor returns a list as its repr."""
+    context = _context_with_ids({
+        'forums': "['Forum 1-3', 'News']",
+        'bio': '[not a list',
+        'about': "['a', {['x']}]",  # literal_eval raises TypeError
+    })
+    template, css = generate_report_template(is_pdf=is_pdf)
+    page = template.render(css=css, **context)
+
+    assert 'Forum 1-3, News' in page
+    assert "['Forum" not in page and '[&#39;Forum' not in page
+    assert '[not a list' in page
+    assert str(escape("['a', {['x']}]")) in page

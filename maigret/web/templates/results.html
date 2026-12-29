@@ -33,11 +33,6 @@
        gap: 8px;
     }
     
-    .favicon {
-       width: 16px;
-       height: 16px;
-    }
-    
     .tag-container {
        display: flex;
        flex-wrap: wrap;
@@ -345,16 +340,20 @@
                     <p>
                         <a href="{{ url_for('download_report', filename=report.csv_file) }}" target="_blank" rel="noopener">CSV 报告</a> |
                         <a href="{{ url_for('download_report', filename=report.json_file) }}" target="_blank" rel="noopener">JSON 报告</a> |
+                        {% if report.pdf_file %}
                         <a href="{{ url_for('download_report', filename=report.pdf_file) }}" target="_blank" rel="noopener">PDF 报告</a> |
+                        {% endif %}
                         <a href="{{ url_for('download_report', filename=report.html_file) }}" target="_blank" rel="noopener">HTML 报告</a>
                     </p>
+                    {% if report.pdf_error %}
+                    <p class="pdf-warning" role="status">PDF unavailable: {{ report.pdf_error }}</p>
+                    {% endif %}
                     {% if report.claimed_profiles %}
                     <strong>已注册账号：</strong>
                     <ul class="profile-list">
                         {% for profile in report.claimed_profiles %}
                         <li class="profile-item" data-site="{{ profile.site_name }}" data-user="{{ report.username }}">
                             <div class="profile-link">
-                                <img class="favicon" src="https://www.google.com/s2/favicons?domain={{ profile.url }}" onerror="this.style.display='none'" alt="">
                                 <a href="{{ profile.url }}" target="_blank">{{ profile.site_name }}</a>
                                 <button type="button" class="btn btn-sm btn-outline-secondary ms-2 anchor-btn" data-site="{{ profile.site_name }}" data-user="{{ report.username }}" data-job="{{ timestamp }}">设为核心</button>
                             </div>
@@ -409,7 +408,7 @@ document.querySelectorAll('.anchor-btn').forEach(function (btn) {
         try {
             const resp = await fetch('/api/anchor/' + btn.dataset.job, {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': {{ csrf_token|tojson }} },
                 body: JSON.stringify({ site: btn.dataset.site, username: btn.dataset.user })
             });
             const data = await resp.json();
@@ -492,7 +491,7 @@ document.querySelectorAll('.ai-btn').forEach(function (btn) {
         out.classList.remove('ai-error');
         out.textContent = '正在调用模型分析，通常需要 10–30 秒…';
         try {
-            const resp = await fetch('/api/ai/' + btn.dataset.job, { method: 'POST' });
+            const resp = await fetch('/api/ai/' + btn.dataset.job, { method: 'POST', headers: { 'X-CSRF-Token': {{ csrf_token|tojson }} } });
             const data = await resp.json();
             out.textContent = data.ok ? data.text : (data.error || '调用失败');
             out.classList.toggle('ai-error', !data.ok);
@@ -611,7 +610,7 @@ document.querySelectorAll('.footprint-btn').forEach(function (btn) {
         out.hidden = false;
         out.textContent = '正在抓取公开页面，通常需要 10–60 秒（有请求间隔，故意慢）…';
         try {
-            const resp = await fetch('/api/footprint/' + btn.dataset.job, { method: 'POST' });
+            const resp = await fetch('/api/footprint/' + btn.dataset.job, { method: 'POST', headers: { 'X-CSRF-Token': {{ csrf_token|tojson }} } });
             const data = await resp.json();
             if (data.ok) {
                 renderFootprint(out, data.summary);

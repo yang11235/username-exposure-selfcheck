@@ -118,7 +118,7 @@
     }
 
     function stopScan() {
-        fetch('/api/scan/' + jobId + '/stop', { method: 'POST' });
+        fetch('/api/scan/' + jobId + '/stop', { method: 'POST', headers: { 'X-CSRF-Token': {{ csrf_token|tojson }} } });
         document.getElementById('live-status').textContent = '正在停止…';
         document.getElementById('stopBtn').disabled = true;
     }
@@ -160,10 +160,13 @@
         } else if (ev.type === 'error') {
             statusEl.textContent = '错误：' + ev.message;
         } else if (ev.type === 'done') {
-            const text = ev.redirect
+            const text = ev.error
+                ? '报告生成失败：' + ev.error
+                : ev.redirect
                 ? '完成，共找到 ' + foundCount + ' 个账号。'
                 : '完成，没有可分析的结果。';
             finish(text, ev.redirect);
+            return true;
         }
     }
 
@@ -173,7 +176,9 @@
         finish('完成，共找到 ' + foundCount + ' 个账号。', doneRedirect);
     } else {
         const evtSource = new EventSource('/api/scan/' + jobId + '/stream');
-        evtSource.onmessage = onScanEvent;
+        evtSource.onmessage = function (e) {
+            if (onScanEvent(e)) evtSource.close();
+        };
     }
 </script>
 {% endblock %}

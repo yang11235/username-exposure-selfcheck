@@ -15,7 +15,7 @@
 
 按用户名跨站检索公开账号的 OSINT 工具。输入一个用户名，并发探测 5000+ 站点，判断哪些站点存在该用户名，解析页面提取真实姓名、位置、简介、关联账号等信息，并用新发现的 ID 继续递归检索。
 
-- 站点库：内置 **11071 个站点（上游 v0.6.7）**（实测启动日志），默认只查流量排名前 500，`-a` 才全查
+- 站点库：内置 **30945 个站点（上游 main 2026-12-28）**（实测启动日志），默认只查流量排名前 500，`-a` 才全查
 - 输出：HTML / PDF / Markdown / JSON / CSV / TXT / XMind / 交互关系图 / Neo4j Cypher
 - 许可：MIT
 - 不需要任何 API Key（除 `--ai` 摘要功能）
@@ -83,7 +83,7 @@ maigret --version
 实测输出：
 
 ```
-maigret 0.6.7
+maigret 0.6.8
 Socid-extractor:  0.1.1
 Aiohttp:  3.14.5
 Requests:  2.34.2
@@ -219,7 +219,7 @@ maigret --web 5000            # 或 maigret --web（默认 5000）
 
 也可以直接走模块入口：`python -m maigret.web.app`。
 
-实测：启动约 6 秒（要加载 11071 站点库），`GET /` 返回 200，页面表单 `POST /live`（302 跳转到 `/live/<id>` 流式出结果），支持 `mode=fast`（top 站点）和 `mode=full`（全量）两种模式，设置弹窗里可改 timeout 和站点数。
+实测：启动约 6 秒（要加载 30945 站点库），`GET /` 返回 200，页面表单 `POST /live`（302 跳转到 `/live/<id>` 流式出结果），支持 `mode=fast`（top 站点）和 `mode=full`（全量）两种模式，设置弹窗里可改 timeout 和站点数。
 
 ### 8.2 不要直接暴露到公网
 

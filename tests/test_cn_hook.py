@@ -265,8 +265,10 @@ def test_augment_sites_skips_sites_that_need_another_id_type():
     from maigret.sites import MaigretDatabase
 
     db = MaigretDatabase().load_from_path("maigret/resources/data.json")
-    base = db.ranked_sites_dict(top=500, id_type="username")
-    augmented = hook.augment_sites(dict(base), db, "username")
+    # 上游 data.json 已收录 Juejin（靠 regexCheck 限定纯数字用户名），
+    # 它可能出现在 ranked_sites_dict 的结果里；这里要守的是策展层
+    # 不会把 user_id 规则硬塞进 username 扫描，所以从空表开始验证。
+    augmented = hook.augment_sites({}, db, "username")
 
     assert "Juejin" not in augmented
     assert "NetEase Music" not in augmented

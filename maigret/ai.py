@@ -10,6 +10,8 @@ import threading
 
 import aiohttp
 
+from .checking import PYTHON_SOCKS_TRANSPORT, normalize_proxy_scheme
+
 
 def load_ai_prompt() -> str:
     """Load the AI system prompt from the resources directory."""
@@ -108,21 +110,60 @@ async def _check_response(resp):
         raise RuntimeError(f"OpenAI API error (HTTP {resp.status}): {body[:500]}")
 
 
+def _event_payloads(data):
+    """Return the payloads carried by one event's data fields."""
+    joined = "\n".join(data)
+    if len(data) < 2:
+        return [joined]
+    try:
+        json.loads(joined)
+    except json.JSONDecodeError:
+        # Some servers send data: lines without blank lines between them.
+        return list(data)
+    return [joined]
+
+
+async def _stream_events(content):
+    """Join SSE data fields before decoding a completion chunk."""
+    data: list[str] = []
+    async for line in content:
+        decoded = line.decode("utf-8").rstrip("\r\n")
+        if not decoded:
+            if data:
+                for payload in _event_payloads(data):
+                    yield payload
+                data = []
+            continue
+        field, _, value = decoded.partition(":")
+        if field == "data":
+            data.append(value[1:] if value.startswith(" ") else value)
+    if data:
+        for payload in _event_payloads(data):
+            yield payload
+
+
 async def _stream_response(resp, spinner, first_token):
     """Stream tokens from resp, display them, and return (first_token, full_analysis)."""
     full_response = []
-    async for line in resp.content:
-        decoded = line.decode("utf-8").strip()
-        if not decoded or not decoded.startswith("data: "):
-            continue
-        data_str = decoded[len("data: "):]
+    async for data_str in _stream_events(resp.content):
         if data_str == "[DONE]":
             break
         try:
             chunk = json.loads(data_str)
         except json.JSONDecodeError:
             continue
-        delta = chunk.get("choices", [{}])[0].get("delta", {})
+        error = chunk.get("error")
+        if error:
+            # The 200 is already sent when a reply fails halfway, so the server
+            # reports it as an event instead of an HTTP status.
+            if not first_token:
+                print()
+            message = error.get("message") if isinstance(error, dict) else None
+            raise RuntimeError(f"OpenAI API error: {str(message or error)[:500]}")
+        choices = chunk.get("choices", [])
+        if not choices:
+            continue
+        delta = choices[0].get("delta", {})
         content = delta.get("content", "")
         if not content:
             continue
@@ -145,10 +186,12 @@ async def get_ai_analysis(
     markdown_report: str,
     model: str = "gpt-4o",
     api_base_url: str = "https://api.openai.com/v1",
+    proxy: str | None = None,
 ) -> str:
     """Send the markdown report to an OpenAI-compatible API and return the analysis.
 
     Uses streaming to display tokens as they arrive.
+    When proxy is set, the request goes through it like every other Maigret request.
     Raises on HTTP errors with descriptive messages.
     """
     system_prompt = load_ai_prompt()
@@ -172,7 +215,18 @@ async def get_ai_analysis(
     first_token = True
 
     try:
-        async with aiohttp.ClientSession() as session:
+        connector = None
+        if proxy:
+            from aiohttp_socks import ProxyConnector
+
+            # The site checks pass their proxy through this same normalisation
+            # before handing it to python-socks, which only knows the
+            # `socks5://` spelling: `socks5h://` would otherwise fail with
+            # "Invalid scheme component: socks5h" (#3631).
+            connector = ProxyConnector.from_url(
+                normalize_proxy_scheme(proxy, PYTHON_SOCKS_TRANSPORT)
+            )
+        async with aiohttp.ClientSession(connector=connector) as session:
             async with session.post(url, json=payload, headers=headers) as resp:
                 await _check_response(resp)
                 first_token, analysis = await _stream_response(resp, spinner, first_token)

@@ -1212,6 +1212,106 @@
       "valid": true,
       "_note": "2026-11-17 实测。改用 **MediaWiki 标准 API** 而不是解析用户页 HTML／只看状态码：`/api.php?action=query&list=users&ususers=<用户名>&format=json`。响应里 `\"userid\":N` 表示账号存在，`\"missing\":\"\"` 表示不存在——两者是 JSON 字段名，不会像网页文案那样随皮肤改版。robots 的 `*` 段允许 `/api.php`。原规则是 `User:{account}` 纯状态码判，保留路径（如 `/wiki/`、`/login`）会误报成存在。注意用户名要 URL 编码（中文名、含空格的名字都要）。",
       "verified_source": "manual"
+    },
+    "bbs.a9vg.com": {
+      "urlMain": "https://bbs.a9vg.com/",
+      "tags": [
+        "cn",
+        "forum",
+        "gaming"
+      ],
+      "uri_check": "https://bbs.a9vg.com/home.php?mod=space&username={account}",
+      "uri_pretty": "https://bbs.a9vg.com/home.php?mod=space&username={account}",
+      "e_code": 200,
+      "e_string": "home.php?mod=space&uid",
+      "m_code": 200,
+      "m_string": "提示信息",
+      "known": [
+        "haynes",
+        "tekkenman",
+        "sir.drake",
+        "fesyo"
+      ],
+      "known_absent": [
+        "zzqqxx998877zz"
+      ],
+      "verified_source": "manual",
+      "verified_at": "2026-12-29",
+      "valid": true,
+      "_note": "2026-12-29 实测新增。上游 data.json 只有 Discuz 通用引擎条目（key 即 bbs.a9vg.com），没有可判定的四字段，这里补齐：`home.php?mod=space&uid` 作存在侧判据（真实用户 haynes/tekkenman/sir.drake/fesyo/nvshen 全部命中），不存在样本返回 200「提示信息」页且不含该判据。robots.txt 对通用 UA 为 Disallow 空（只禁 AI 爬虫）。"
+    },
+    "游民星空论坛": {
+      "urlMain": "https://bbs.gamersky.com/",
+      "tags": [
+        "cn",
+        "forum",
+        "gaming"
+      ],
+      "uri_check": "https://bbs.gamersky.com/space-username-{account}.html",
+      "uri_pretty": "https://bbs.gamersky.com/space-username-{account}.html",
+      "e_code": 200,
+      "e_string": "space-uid",
+      "m_code": 200,
+      "m_string": "提示信息",
+      "known": [
+        "fighter5d"
+      ],
+      "known_absent": [
+        "zzqqxx998877zz"
+      ],
+      "verified_source": "manual",
+      "verified_at": "2026-12-29",
+      "valid": true,
+      "_note": "2026-12-29 实测新增。Discuz 空间页 `space-username-{account}.html`：真实用户 fighter5d 返回 200 且含 `space-uid`，不存在样本返回 200「提示信息」页且不含 `space-uid`。robots.txt 未禁止该路径。"
+    },
+    "indienova": {
+      "urlMain": "https://indienova.com/",
+      "tags": [
+        "cn",
+        "gaming"
+      ],
+      "uri_check": "https://indienova.com/u/{account}",
+      "uri_pretty": "https://indienova.com/u/{account}",
+      "e_code": 200,
+      "e_string": "user-info",
+      "m_code": 200,
+      "m_string": "不存在该会员",
+      "known": [
+        "hello34a",
+        "jamesxujohnson"
+      ],
+      "known_absent": [
+        "zzqqxx998877zz"
+      ],
+      "verified_source": "manual",
+      "verified_at": "2026-12-29",
+      "valid": true,
+      "_note": "2026-12-29 实测新增。`/u/{account}` 真实用户 hello34a、jamesxujohnson 返回 200 且含 `user-info`，不存在样本返回 200 且含「不存在该会员」、不含 `user-info`。robots.txt 仅 `User-agent: *` 无禁止项。"
+    },
+    "51CTO 博客": {
+      "urlMain": "https://blog.51cto.com/",
+      "tags": [
+        "cn",
+        "blog",
+        "coding"
+      ],
+      "uri_check": "https://blog.51cto.com/{account}",
+      "uri_pretty": "https://blog.51cto.com/{account}",
+      "e_code": 200,
+      "e_string": "blog-user",
+      "m_code": 404,
+      "m_string": "",
+      "known": [
+        "lizexiong",
+        "dickeryang"
+      ],
+      "known_absent": [
+        "zzqqxx998877zz"
+      ],
+      "verified_source": "manual",
+      "verified_at": "2026-12-29",
+      "valid": true,
+      "_note": "2026-12-29 实测新增。`/{account}` 真实博主 lizexiong、dickeryang 返回 200 且含 `blog-user`，不存在样本返回 404。robots.txt 的 `Disallow: /*?*` 只挡带查询串的地址，主页路径不带 `?`。"
     }
   }
 }
