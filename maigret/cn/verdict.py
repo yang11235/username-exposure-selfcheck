@@ -140,6 +140,11 @@ _BLOCK_STRONG = (
     # 和账号是否存在毫无关系，而 200 状态码会让 status_only 规则直接判成
     # "存在"。整句足够长、语义足够专一，正常页面不可能出现，按强特征处理。
     "当前网络存在风险",
+    # 51CTO 博客实测（2026-12-29）：GitHub Actions 出口访问正反样本都会拿到
+    # HTTP 200 的「Security Verification」人机验证页（Akamai/WAF 拦截），
+    # 两侧都不含站点判据串。此前判定引擎不认它，自检把两侧"结构变化"算成
+    # RULE 把 CI 顶红；实际这是网络层风控，改规则没用，应归 BLOCKED/ENV。
+    "security verification",
 )
 
 _BLOCK_WEAK = (

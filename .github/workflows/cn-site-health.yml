@@ -13,6 +13,16 @@ name: 中文站点规则自检
 # 后者占大头。把它当失败处理，等于每天都是红的，也就等于没有告警。
 
 on:
+  # 规则改动推到 main 就立刻自检并刷新健康看板：否则 Actions 页面上会一直
+  # 残留上一次的红色结果，直到第二天定时任务跑完，修没修好要等一天才知道。
+  # 只监听 main + 规则相关路径，cn-health 看板分支的 [skip ci] 提交不会回环。
+  push:
+    branches: [main]
+    paths:
+      - "maigret/cn/data/**"
+      - "maigret/cn/verdict.py"
+      - "utils/cn_selfcheck.py"
+      - ".github/workflows/cn-site-health.yml"
   schedule:
     # 每天 03:17 UTC（北京时间 11:17）。刻意避开整点：GitHub 的定时任务
     # 在整点会排长队，延迟十几分钟是常态。

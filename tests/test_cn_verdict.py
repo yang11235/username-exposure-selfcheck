@@ -476,6 +476,36 @@ def test_xiaohongshu_network_risk_page_is_blocked():
     assert verdict.evidence == "当前网络存在风险"
 
 
+def test_security_verification_200_is_blocked_not_rule_or_claimed():
+    """HTTP 200 的「Security Verification」拦截页必须判 BLOCKED/UNKNOWN。
+
+    2026-12-29 CI 实测（51CTO 博客）：GitHub Actions 出口请求正反样本都拿到
+    200 的人机验证页，两侧都不含 `blog-user` / 404 判据。修复前判定引擎走
+    STRUCTURE_CHANGED，自检因此把它归为 RULE 并把每日 CI 顶红；status_only
+    规则甚至会把它误判成 CLAIMED。两者都是错的——这是网络层风控（ENV）。
+    """
+    body = (
+        "<html><head><title>Security Verification</title></head><body>"
+        "<div>Security Verification</div>"
+        "<div>Please complete the verification to continue.</div>"
+        "</body></html>"
+    )
+    assert looks_like_block_page(body) is True
+
+    # 正常规则：200 + blog-user / 404，拦截页两个判据都不命中
+    site = Site(name="51CTO 博客", e_code=200, e_string="blog-user", m_code=404)
+    verdict = judge(resp(200, body), site)
+    assert verdict.status is Status.UNKNOWN
+    assert verdict.reason is Reason.BLOCKED
+    assert verdict.evidence == "security verification"
+
+    # status_only 规则：更不能被 200 骗成"存在"
+    status_only = Site(name="status-only", e_code=200, m_code=404)
+    verdict = judge(resp(200, body), status_only)
+    assert verdict.status is Status.UNKNOWN
+    assert verdict.reason is Reason.BLOCKED
+
+
 # ---------------------------------------------------------------------------
 # m_empty：空 body 就是不存在（百度贴吧这类 JSON 接口）
 # ---------------------------------------------------------------------------
