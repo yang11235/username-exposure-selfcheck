@@ -984,3 +984,26 @@ def test_mixed_positive_responses_still_rule():
         row(http=200, reason="structure_changed"),
     ]
     assert sc.classify(failed, site) == "RULE"
+
+
+def test_page_hint_extracts_title_and_visible_snippet():
+    """失败诊断要能记下 CI 出口实际拿到的页面特征，避免反复盲猜。"""
+    body = (
+        "<html><head><script>console.log('noise')</script><title>  Access Denied  </title></head>"
+        "<body><script>var a = 1;</script><div>请完成安全验证</div></body></html>"
+    )
+    title, snippet = sc._page_hint(body)
+    assert title == "Access Denied"
+    assert "请完成安全验证" in snippet
+    assert "console.log" not in snippet
+    assert sc._page_hint("__ERROR__ TimeoutError: boom") == ("", "")
+
+
+def test_diagnose_reports_actual_page_title_on_rule_failure():
+    """RULE 诊断带上实际页面标题，一眼分清风控页与真实改版。"""
+    site = type("S", (), {"e_code": 200, "m_code": 404, "e_string": "blog-user", "m_string": ""})()
+    r = row(http=200, reason="structure_changed")
+    r["title"] = "Access Denied"
+    text = sc._diagnose(r, site, "RULE")
+    assert "两侧都不命中" in text
+    assert "实际页面标题「Access Denied」" in text

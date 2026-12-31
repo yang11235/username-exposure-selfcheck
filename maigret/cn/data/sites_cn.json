@@ -1309,9 +1309,9 @@
         "zzqqxx998877zz"
       ],
       "verified_source": "manual",
-      "verified_at": "2026-12-29",
-      "valid": true,
-      "_note": "2026-12-29 实测新增。真实博主 lizexiong、dickeryang 返回 200 且含 `blog-user`，不存在样本返回 404；robots.txt 的 `Disallow: /*?*` 只挡带查询串的地址，主页路径不带 `?`。GitHub Actions 出口偶发返回 200「Security Verification」人机验证页，判定引擎已把它识别为强风控特征归入环境受限，不再误报规则失效。"
+      "verified_at": "",
+      "valid": false,
+      "_note": "2026-12-29 本机 aiohttp 实测可区分：真实博主 lizexiong、dickeryang 返回 200 且含 `blog-user`，不存在样本返回 404。但 GitHub Actions 出口（数据中心 IP）访问正反样本都会拿到另一种 HTTP 200 风控页，两侧都不含判据串，且本机无法复现该页面的判据特征（2026-12-30 加入 'security verification' 强风控特征后 CI 仍报 RULE）。按数据纪律不猜测判据，保留规则并停用，待能复现 CI 出口页面或换稳定通道再启用。"
     }
   }
 }

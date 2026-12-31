@@ -125,6 +125,27 @@ async def fetch(session, url):
 # 5xx 已经在 _is_env_attempt 里单独处理，都不该走到这里。
 _API_ERROR_RE = re.compile(r'^\s*\{\s*"code"\s*:\s*-?\d+\s*,\s*"response"\s*:\s*"([^"]{0,160})')
 
+_TITLE_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.I | re.S)
+_SCRIPT_STYLE_RE = re.compile(r"<(script|style)\b[^>]*>.*?</\1\s*>", re.I | re.S)
+
+
+def _page_hint(body: str) -> tuple:
+    """摘出响应页的标题与可见文本片段，供失败诊断用。
+
+    自检只在 CI 出口跑，本机常复现不出对方 IP 触发的风控页。2026-12-29/30
+    两次 51CTO 误报都只能靠猜「CI 到底拿到了什么页面」，反复试错。
+    把标题和前 160 字记进 attempts / 看板，下一次报错一眼就能分清是
+    人机验证、登录墙，还是站点真的改版。只留短片段，不写 URL/账号。
+    """
+    text = body or ""
+    if text.startswith("__ERROR__"):
+        return "", ""
+    m = _TITLE_RE.search(text)
+    title = re.sub(r"\s+", " ", m.group(1)).strip()[:120] if m else ""
+    visible = _SCRIPT_STYLE_RE.sub(" ", text)
+    visible = re.sub(r"\s+", " ", visible).strip()[:160]
+    return title, visible
+
 
 def _api_error(site, status, body) -> str:
     """如果这次响应是"接口拒绝请求"，返回那句错误信息；否则返回空串。
@@ -215,6 +236,7 @@ async def check_site(session, site: Site, deadline=None):
             status, body = await fetch(session, url)
             verdict = judge(SimpleNamespace(status=status, text=body), site, username=account)
             api_error = _api_error(site, status, body)
+            title, snippet = _page_hint(body)
             attempts.append(
                 {
                     "http": status,
@@ -223,6 +245,8 @@ async def check_site(session, site: Site, deadline=None):
                     # 接口拒绝了请求（配额/密钥）：判据串不在正文里是必然的，
                     # 不能当成"规则过期"。详见 _api_error。
                     "api_error": api_error,
+                    "title": title,
+                    "snippet": snippet,
                 }
             )
             if verdict.status == expected or not _worth_retrying(status, api_error):
@@ -436,6 +460,8 @@ def _deciding_row(failed, kind):
                 "reason": a.get("reason", ""),
                 "got": a.get("got", r.get("got")),
                 "api_error": a.get("api_error", ""),
+                "title": a.get("title", ""),
+                "snippet": a.get("snippet", ""),
             }
     return failed[0]
 
@@ -524,9 +550,14 @@ def _diagnose(row, site, kind):
                 f"判据串在非预期状态码下必然不命中，所以要先把状态码对齐——"
                 f"确认地址/方法是否还对，以及站点是否改用了别的码"
             )
+        hint = ""
+        if row.get("title"):
+            hint = f"；实际页面标题「{row['title']}」"
+        elif row.get("snippet"):
+            hint = f"；实际页面片段「{row['snippet']}」"
         return (
             f"两侧都不命中：e_string={site.e_string!r} / m_string={site.m_string!r} "
-            f"与当前页面不符（实际 HTTP {row['http']}）"
+            f"与当前页面不符（实际 HTTP {row['http']}{hint}）"
         )
     if reason == "rule_missing":
         return "规则被标记为不可用（valid=false）"

@@ -153,7 +153,7 @@ jobs:
       # 自动提交到 main 会让"代码变化"和"站点今天抽风"混在一起，
       # 也让 review 失去意义。
       - name: 提交健康看板到 cn-health 分支
-        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'push'
         env:
           # 走环境变量而不是直接 `${{ }}` 拼进 shell：workflow_dispatch 的
           # 输入是人手填的，拼进命令行等于给了 shell 注入口。这一点和

@@ -1,18 +1,18 @@
 # 中文站点规则存活率
 
 > 由 `python utils/cn_selfcheck.py --write-doc` 自动生成，请勿手改。
-> 生成时间：2026-12-30 13:43:28
+> 生成时间：2026-12-31 12:08:53
 
 ## 总览
 
 | 指标 | 值 |
 |---|---|
-| 通过 | 30 |
+| 通过 | 28 |
 | ├ 其中首次未命中、重试后通过（抖动） | 0 |
 | **规则失效（该修）** | **0** |
-| 环境受限（风控/网络，改规则没用） | 5 |
+| 环境受限（风控/网络，改规则没用） | 6 |
 | 跳过（缺样本对 / 非 http 执行器 / 超预算） | 1 |
-| **停用（valid=false，待修）** | **16** |
+| **停用（valid=false，待修）** | **17** |
 
 判定标准：`known` 必须判 CLAIMED，`known_absent` 必须判 AVAILABLE。
 
@@ -41,7 +41,7 @@
 | SegmentFault | FAIL | ENV | 被反爬拦截（HTTP 468），页面内容不可信，不是规则问题；需要 Cookie 或浏览器执行器 |
 | cnblogs.com | PASS | - | - |
 | v2ex.com | FAIL | ENV | 网络请求失败（没拿到响应，与判据串无关） |
-| Ruby China | PASS | - | - |
+| Ruby China | FAIL | ENV | 网络请求失败（没拿到响应，与判据串无关） |
 | OpenI | PASS | - | - |
 | openKylin | PASS | - | - |
 | KubeSphere Community | PASS | - | - |
@@ -65,7 +65,6 @@
 | Mooncell | PASS | - | - |
 | 游民星空论坛 | PASS | - | - |
 | indienova | PASS | - | - |
-| 51CTO 博客 | PASS | - | - |
 | QQ | DISABLED | - | 规则已停用（valid=false），本次未检查 |
 | Bilibili | DISABLED | - | 规则已停用（valid=false），本次未检查 |
 | Weibo | DISABLED | - | 规则已停用（valid=false），本次未检查 |
@@ -82,3 +81,4 @@
 | Bilibili (搜索) | DISABLED | - | 规则已停用（valid=false），本次未检查 |
 | Gurobot GitLab | DISABLED | - | 规则已停用（valid=false），本次未检查 |
 | Miaoyun GitLab | DISABLED | - | 规则已停用（valid=false），本次未检查 |
+| 51CTO 博客 | DISABLED | - | 规则已停用（valid=false），本次未检查 |
