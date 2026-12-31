@@ -81,7 +81,7 @@ jobs:
       - name: Lint maintained code
         run: |
           flake8 --max-line-length 110 --extend-ignore E203 \
-            maigret/cn maigret/web utils wizard.py
+            maigret/cn maigret/web utils
 
   minimal-install:
     # Verify a fresh `pip install maigret` succeeds and the test suite

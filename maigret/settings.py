@@ -2,10 +2,10 @@ import os
 import os.path as path
 import json
 import sys
+import typing
 from typing import Any, Dict, List, Optional
 
 SETTINGS_FILES_PATHS = [
-    path.join(path.dirname(path.realpath(__file__)), "resources/settings.json"),
     # System-wide policy. Lets an administrator or a distribution package
     # configure Maigret without editing inside the installed package, whose
     # directory is read-only on a system-wide install anyway.
@@ -76,13 +76,15 @@ DEFAULT_SETTINGS = {
     "cloudflare_bypass": {},
     "openai_api_key": "",
     "openai_model": "gpt-5.4",
+    "openai_api_base_url": "",
     "presence_strings": [],
     "supposed_usernames": [],
 }
 
 
-# How a value is described to the user when it has the wrong type. Derived from
-# the bundled settings file, so a new option is covered without editing a table.
+# How a value is described to the user when it has the wrong type. The option
+# -> type table is derived from the Settings annotations and DEFAULT_SETTINGS
+# below, so a new option is covered without editing a second list.
 _TYPE_REQUIREMENTS = {
     'boolean': 'true or false',
     'number': 'a number',
@@ -185,31 +187,53 @@ def _breaks_the_run(value: Any, expected: str) -> bool:
     return False
 
 
+_ANNOTATION_TYPES = {
+    bool: 'boolean',
+    int: 'number',
+    float: 'number',
+    str: 'string',
+    list: 'list',
+    dict: 'object',
+}
+
+
+def _annotation_type(annotation: Any) -> Optional[str]:
+    """Map a Settings annotation (int, List, dict, ...) to a JSON type."""
+    if annotation in _ANNOTATION_TYPES:
+        return _ANNOTATION_TYPES[annotation]
+    origin = typing.get_origin(annotation)
+    if origin in _ANNOTATION_TYPES:
+        return _ANNOTATION_TYPES[origin]
+    return None
+
+
 def _read_bundled_types() -> Dict[str, str]:
-    """Option name -> JSON type, taken from the settings file Maigret ships.
+    """Option name -> JSON type, taken from Settings itself.
 
-    Reading the shipped file instead of keeping a second list keeps the check
-    in step with new options. Read once at import, so the answer does not
-    depend on anything a later caller patches.
+    The class annotations say which options exist; DEFAULT_SETTINGS says what
+    each one holds, including the null defaults (cookie_jar_file, proxy_url)
+    whose type only the annotation carries. Deriving the table from them keeps
+    the check in step with new options without a second list, and does not
+    depend on a settings file being installed -- the old bundled
+    resources/settings.json is no longer shipped, and reading it silently
+    turned this whole check into a no-op.
+
+    Read once at import, so the answer does not depend on anything a later
+    caller patches.
     """
-    try:
-        with open(SETTINGS_FILES_PATHS[0], "r", encoding="utf-8") as file:
-            bundled = json.load(file)
-    except (OSError, ValueError):
-        return {}
-
-    if not isinstance(bundled, dict):
-        return {}
-
     types: Dict[str, str] = {}
-    for key, value in bundled.items():
+
+    for key, value in DEFAULT_SETTINGS.items():
         value_type = _value_type(value)
         if value_type:
             types[key] = value_type
+
+    for key, annotation in typing.get_type_hints(Settings).items():
+        value_type = _annotation_type(annotation)
+        if value_type:
+            types.setdefault(key, value_type)
+
     return types
-
-
-BUNDLED_OPTION_TYPES: Dict[str, str] = _read_bundled_types()
 
 
 class Settings:
@@ -253,6 +277,7 @@ class Settings:
     cloudflare_bypass: dict
     openai_api_key: str
     openai_model: str
+    openai_api_base_url: str
 
     # submit mode settings
     presence_strings: list
@@ -366,3 +391,7 @@ class Settings:
     @property
     def json(self):
         return self.__dict__
+
+
+# Derived after the class exists: the table is built from Settings' annotations.
+BUNDLED_OPTION_TYPES: Dict[str, str] = _read_bundled_types()

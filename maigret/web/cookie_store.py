@@ -139,12 +139,6 @@ def cookie_domains():
     return counts
 
 
-def delete_domain(domain):
-    domain = normalize_domain(domain)
-    kept = [row for row in _rows() if row.split("\t")[0].lstrip(".") != domain]
-    _write(kept)
-
-
 def looks_netscape(text):
     """判断粘贴的是不是 Netscape 格式（浏览器扩展导出的就是这种，制表符分 7 列）。
 

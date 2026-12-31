@@ -9,24 +9,37 @@ from pathlib import Path
 from urllib.parse import urlparse, unquote
 
 _PLACEHOLDER = "{username}"
-_DB_PATH = Path.home() / ".maigret" / "data.json"
-_cache = {"mtime": None, "sites": {}}
+_BUNDLED_DB_PATH = Path(__file__).resolve().parent.parent / "resources" / "data.json"
+_cache = {"path": None, "mtime": None, "sites": {}}
 
 
-def load_sites():
-    """读站点库（只取站点字典部分），按 mtime 缓存。"""
+def _default_db_path():
+    """用户级自动更新库优先，不存在时回退到随包内置的 data.json。
+
+    旧实现只读 ~/.maigret/data.json：全新部署（还没跑过自动更新）时
+    该文件不存在，主页锚点解析就静默返回空，用户看到的是"没认出这个链接"。
+    """
+    user_path = Path.home() / ".maigret" / "data.json"
+    if user_path.exists():
+        return user_path
+    return _BUNDLED_DB_PATH
+
+
+def load_sites(db_path=None):
+    """读站点库（只取站点字典部分），按路径 + mtime 缓存。"""
+    path = Path(db_path) if db_path else _default_db_path()
     try:
-        mtime = _DB_PATH.stat().st_mtime
+        mtime = path.stat().st_mtime
     except OSError:
         return {}
-    if _cache["mtime"] == mtime and _cache["sites"]:
+    if _cache["path"] == str(path) and _cache["mtime"] == mtime and _cache["sites"]:
         return _cache["sites"]
     try:
-        data = json.loads(_DB_PATH.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
     sites = data.get("sites") or {}
-    _cache["mtime"], _cache["sites"] = mtime, sites
+    _cache["path"], _cache["mtime"], _cache["sites"] = str(path), mtime, sites
     return sites
 
 
@@ -64,14 +77,15 @@ def _host_match(main_host, host):
     return main_host in host and host.endswith("." + main_host)
 
 
-def resolve(url, sites=None, extra_candidates=None):
+def resolve(url, sites=None, extra_candidates=None, db_path=None):
     """返回 (site_name, username) 或 (None, None)。
 
-    sites 省略时自动从 ~/.maigret/data.json 读取；extra_candidates 是已经
+    sites 省略时自动读站点库（~/.maigret/data.json，缺失则用随包内置库；
+    也可用 db_path 显式指定）；extra_candidates 是已经
     解析出的 {值: 类型}（来自 extract_ids_from_page），用作兜底。
     """
     if sites is None:
-        sites = load_sites()
+        sites = load_sites(db_path)
     host = _host(url)
     if not host:
         return None, None

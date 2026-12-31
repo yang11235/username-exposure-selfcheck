@@ -14,7 +14,6 @@ from aiohttp import web
 
 CUR_PATH = os.path.dirname(os.path.realpath(__file__))
 JSON_FILE = os.path.join(CUR_PATH, '../maigret/resources/data.json')
-SETTINGS_FILE = os.path.join(CUR_PATH, '../maigret/resources/settings.json')
 TEST_JSON_FILE = os.path.join(CUR_PATH, 'db.json')
 LOCAL_TEST_JSON_FILE = os.path.join(CUR_PATH, 'local.json')
 empty_mark = Mark('', (), {})
@@ -92,16 +91,14 @@ def reports_autoclean():
 
 @pytest.fixture(scope='session')
 def settings():
-    settings = Settings()
-    settings.load([SETTINGS_FILE])
-    return settings
+    # No bundled settings file is shipped: DEFAULT_SETTINGS is the baseline,
+    # and a developer's ~/.maigret/settings.json must not leak into the suite.
+    return Settings()
 
 
 @pytest.fixture(scope='session')
 def argparser():
-    settings = Settings()
-    settings.load([SETTINGS_FILE])
-    return setup_arguments_parser(settings)
+    return setup_arguments_parser(Settings())
 
 
 @pytest.fixture(scope="session")

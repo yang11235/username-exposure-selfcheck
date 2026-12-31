@@ -10,7 +10,7 @@
 import pytest
 
 from maigret.cn.model import Site
-from maigret.cn.schema import SchemaError, assert_four_fields, validate_site, validate_sites
+from maigret.cn.schema import SchemaError, assert_four_fields, validate_site
 
 
 def _valid_site(**overrides):
@@ -105,21 +105,6 @@ def test_placeholder_must_be_in_url_or_post_body():
     )
     assert site.method == "POST"
     assert site.post_body == {"username": "{account}", "limit": 1}
-
-
-def test_validate_sites_keeps_going_after_one_failure():
-    """9,535 条里必然有不合格的，单站失败不能让整批加载中断。"""
-    sites, errors = validate_sites(
-        {
-            "Good": _valid_site(),
-            "Bad": _valid_site(e_string="", m_string=""),
-            "AlsoGood": _valid_site(e_code=200, m_code=404, e_string="", m_string=""),
-        }
-    )
-
-    assert set(sites) == {"Good", "AlsoGood"}
-    assert len(errors) == 1
-    assert "Bad" in errors[0]
 
 
 def test_assert_four_fields_skips_invalid_sites_and_rejects_broken_valid_ones():

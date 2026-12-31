@@ -10,8 +10,8 @@ import pytest
 
 from maigret.maigret import self_check, maigret, save_db_safely
 from maigret.maigret import (
+    _iter_result_ids,
     extract_ids_from_page,
-    extract_ids_from_results,
 )
 from maigret.checking import site_self_check
 from maigret.sites import MaigretSite, MaigretDatabase
@@ -262,7 +262,7 @@ def test_extract_ids_from_results_aggregates_usernames_and_links(default_db):
     TEST_EXAMPLE['Reddit']['ids_usernames'] = {'test1': 'yandex_public_id'}
     TEST_EXAMPLE['Reddit']['ids_links'] = ['https://www.reddit.com/user/test2']
 
-    assert extract_ids_from_results(TEST_EXAMPLE, default_db) == {
+    assert dict(_iter_result_ids(TEST_EXAMPLE, default_db)) == {
         'test1': 'yandex_public_id',
         'test2': 'username',
     }
@@ -278,7 +278,7 @@ def test_extract_ids_from_results_skips_links_to_posts(default_db):
             ]
         },
     }
-    assert extract_ids_from_results(example, default_db) == {'bob': 'username'}
+    assert dict(_iter_result_ids(example, default_db)) == {'bob': 'username'}
 
 
 def test_extract_ids_from_results_merges_ids_usernames_across_sites(default_db):
@@ -288,7 +288,7 @@ def test_extract_ids_from_results_merges_ids_usernames_across_sites(default_db):
         'SiteA': {'ids_usernames': {'alice': 'username', 'bob': 'telegram'}},
         'SiteB': {'ids_usernames': {'carol': 'username'}},
     }
-    assert extract_ids_from_results(example, default_db) == {
+    assert dict(_iter_result_ids(example, default_db)) == {
         'alice': 'username',
         'bob': 'telegram',
         'carol': 'username',
@@ -303,13 +303,13 @@ def test_extract_ids_from_results_skips_empty_site_entry(default_db):
         'EmptySite': {},
         'SiteA': {'ids_usernames': {'alice': 'username'}},
     }
-    assert extract_ids_from_results(example, default_db) == {'alice': 'username'}
+    assert dict(_iter_result_ids(example, default_db)) == {'alice': 'username'}
 
 
 def test_extract_ids_from_results_empty_input_returns_empty(default_db):
     """No sites searched → no extracted ids. Guards against accidental
     KeyError / iteration over None."""
-    assert extract_ids_from_results({}, default_db) == {}
+    assert dict(_iter_result_ids({}, default_db)) == {}
 
 
 # -----------------------------------------------------------------------------

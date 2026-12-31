@@ -17,7 +17,6 @@ from maigret.cn.report import (
     build_accounts,
     build_summary,
     collect_evidence,
-    evidence_to_objects,
 )
 
 
@@ -410,30 +409,6 @@ def test_summary_is_quiet_about_a_healthy_table():
     text = build_summary({"Gitee": claimed()}, table=table)
 
     assert "排除表提示" not in text
-
-
-# ---------------------------------------------------------------------------
-# evidence_to_objects
-# ---------------------------------------------------------------------------
-def test_evidence_to_objects_roundtrips():
-    objects = evidence_to_objects([ev("email", "a@b.cn", confidence=0.7)])
-
-    assert len(objects) == 1
-    assert objects[0].field == "email"
-    assert objects[0].value == "a@b.cn"
-    assert objects[0].confidence == 0.7
-
-
-def test_evidence_to_objects_skips_non_dicts():
-    """上游字段形态变化时不能抛异常：报告层崩掉比少一条证据严重得多。"""
-    assert evidence_to_objects(["x", None, 3]) == []
-
-
-def test_evidence_to_objects_defaults_a_missing_confidence():
-    """缺置信度时给 0.8 而不是 0：0 会被 risk 层当成"不可信"直接丢掉。"""
-    objects = evidence_to_objects([{"field": "email", "value": "a@b.cn"}])
-
-    assert objects[0].confidence == 0.8
 
 
 # ---------------------------------------------------------------------------

@@ -226,13 +226,6 @@ def default_executor() -> BrowserExecutor:
     return _default_executor
 
 
-async def close_default_executor() -> None:
-    global _default_executor
-    if _default_executor is not None:
-        await _default_executor.close()
-        _default_executor = None
-
-
 async def fetch_with_browser(url: str, timeout: float = 30.0) -> Tuple[Optional[int], str]:
     """给判定层用的入口：拿不到就抛 CDPError，由调用方翻译成 UNKNOWN 原因。"""
     if not enabled():

@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import logging
 import re
-from typing import Any, Dict, Iterable, List, Mapping, Tuple, Union
+from typing import Any, Iterable, List, Mapping, Union
 
 from .model import SOURCE_UPSTREAM, Site, site_from_mapping
 
@@ -340,27 +340,6 @@ def validate_site(name: str, raw: Mapping[str, Any]) -> Site:
 
     source = raw.get("source") or SOURCE_UPSTREAM
     return site_from_mapping(name, dict(raw), source=source)
-
-
-def validate_sites(
-    mapping: Mapping[str, Mapping[str, Any]]
-) -> Tuple[Dict[str, Site], List[str]]:
-    """批量校验。返回（合法站点, 错误信息列表）。
-
-    单站失败不影响其他站点 —— 9,535 条里必然有一批不满足四字段协议，
-    批量场景下中断等于整个库加载失败。
-    """
-    sites: Dict[str, Site] = {}
-    errors: List[str] = []
-
-    for name, raw in mapping.items():
-        try:
-            sites[name] = validate_site(name, raw)
-        except SchemaError as exc:
-            errors.append(str(exc))
-            logger.debug("schema 校验失败：%s", exc)
-
-    return sites, errors
 
 
 def assert_four_fields(sites: Union[Mapping[str, Site], Iterable[Site]]) -> None:

@@ -1504,16 +1504,3 @@ async def search_footprints(
     summary = summarize(raw)
     summary["sites_probed"] = target_sites
     return summary
-
-
-def run_sync(username: str, **kwargs: Any) -> Dict[str, Any]:
-    """同步封装，给不方便 await 的调用方（如 CLI 主流程）用。"""
-    import aiohttp
-
-    async def main() -> Dict[str, Any]:
-        # trust_env=False：检索走干净会话，不继承环境变量里的代理设置，
-        # 与其他执行器（见 executors/search.py）保持同一口径。
-        async with aiohttp.ClientSession(trust_env=False) as session:
-            return await search_footprints(username, session, **kwargs)
-
-    return asyncio.run(main())

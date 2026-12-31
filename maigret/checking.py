@@ -389,13 +389,9 @@ class SimpleAiohttpChecker(CheckerBase):
             except KeyboardInterrupt:
                 return None, 0, CheckError("Interrupted")
             except Exception as e:
-                if sys.version_info.minor > 6 and (
-                    isinstance(e, ssl.SSLCertVerificationError)
-                    or isinstance(e, ssl.SSLError)
-                ):
+                if isinstance(e, ssl.SSLCertVerificationError) or isinstance(e, ssl.SSLError):
                     return None, 0, CheckError("SSL", str(e))
-                else:
-                    logger.debug(e, exc_info=True)
+                logger.debug(e, exc_info=True)
                 return None, 0, CheckError("Unexpected", str(e))
 
     async def check(self) -> Tuple[Optional[str], int, Optional[CheckError]]:

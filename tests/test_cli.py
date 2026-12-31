@@ -2,6 +2,7 @@
 
 import copy
 import logging
+import os
 import sys
 from argparse import Namespace
 from typing import Dict, Any
@@ -11,7 +12,7 @@ import pytest
 
 from maigret import maigret as maigret_module
 from maigret.maigret import setup_arguments_parser
-from maigret.settings import SETTINGS_FILES_PATHS, Settings
+from maigret.settings import Settings
 
 DEFAULT_ARGS: Dict[str, Any] = {
     'all_sites': False,
@@ -216,8 +217,9 @@ async def test_web_mode_runs_on_settings_port(cli_args, restore_maigret_log_leve
     real_load = Settings.load
 
     def load_with_custom_port(self, paths=None):
-        # Only the bundled settings, so a developer's ~/.maigret/settings.json cannot interfere.
-        result = real_load(self, SETTINGS_FILES_PATHS[:1])
+        # A path that does not exist: DEFAULT_SETTINGS applies and a developer's
+        # ~/.maigret/settings.json cannot interfere.
+        result = real_load(self, [os.path.join(os.path.dirname(__file__), 'no-such-settings.json')])
         self.web_interface_port = 8080
         return result
 

@@ -18,7 +18,6 @@
 import logging
 from typing import Any, Dict, Iterable, List, Optional, Sequence
 
-from .extract import Evidence
 from .identity import Account, cluster, render as render_clusters
 from .risk import BlindSpot, RiskResult, assess, blind_spots, render as render_risk
 
@@ -279,25 +278,3 @@ def build_summary(
 
 def _rule_line(title: str) -> str:
     return f"{title}\n" + "─" * min(60, max(20, len(title) * 2))
-
-
-# ---------------------------------------------------------------------------
-# 兼容入口
-# ---------------------------------------------------------------------------
-def evidence_to_objects(items: Iterable[Dict[str, Any]]) -> List[Evidence]:
-    """把 dict 形态的证据还原成 Evidence 对象（给需要对象的调用方用）。"""
-    objects: List[Evidence] = []
-    for item in items:
-        if not isinstance(item, dict):
-            continue
-        objects.append(
-            Evidence(
-                field=str(item.get("field") or ""),
-                value=str(item.get("value") or ""),
-                source=str(item.get("source") or ""),
-                confidence=float(item.get("confidence") or 0.8),
-                risk=int(item.get("risk") or 0),
-                partial=bool(item.get("partial")),
-            )
-        )
-    return objects

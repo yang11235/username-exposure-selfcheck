@@ -168,11 +168,6 @@ def _iter_result_ids(
             yield from db.extract_ids_from_url(url).items()
 
 
-def extract_ids_from_results(results: Dict[str, SiteResult], db: MaigretDatabase) -> dict:
-    # Keep the public mapping API; CLI traversal uses the lossless pairs above.
-    return dict(_iter_result_ids(results, db))
-
-
 AGENTS_HELP = (
     "For scripts and AI agents:\n"
     "  maigret USERNAME -J ndjson -fo ./out --no-color --no-progressbar\n"
@@ -411,7 +406,7 @@ def setup_arguments_parser(settings: Settings):
         default=settings.top_sites_count,
         metavar="N",
         type=int,
-        help="Count of sites for scan ranked by Alexa Top (default: 500).",
+        help="Count of most popular sites to scan (default: 500).",
     )
     filter_group.add_argument(
         "--tags", dest="tags", default='', help="Specify tags of sites (see `--stats`)."
@@ -753,7 +748,7 @@ def setup_arguments_parser(settings: Settings):
         "--ai-model",
         dest="ai_model",
         default=settings.openai_model,
-        help="OpenAI model to use for AI analysis (default: gpt-5.4).",
+        help=f"OpenAI model to use for AI analysis (default: {settings.openai_model}).",
     )
 
     parser.add_argument(
@@ -1870,10 +1865,16 @@ async def main():
                 print(text_report)
 
         if args.ai:
-            from .ai import get_ai_analysis, resolve_api_key
+            from .ai import get_ai_analysis, resolve_ai_config
             from .report import generate_markdown_report
 
-            api_key = resolve_api_key(settings)
+            ai_config = resolve_ai_config(
+                {
+                    "openai_api_key": getattr(settings, 'openai_api_key', ''),
+                    "openai_model": args.ai_model,
+                    "openai_api_base_url": getattr(settings, 'openai_api_base_url', ''),
+                }
+            )
 
             run_flags = format_run_flags(args)
             run_info = {
@@ -1885,12 +1886,10 @@ async def main():
 
             try:
                 await get_ai_analysis(
-                    api_key=api_key,
+                    api_key=ai_config["api_key"],
                     markdown_report=md_report,
-                    model=args.ai_model,
-                    api_base_url=getattr(
-                        settings, 'openai_api_base_url', 'https://api.openai.com/v1'
-                    ),
+                    model=ai_config["model"],
+                    api_base_url=ai_config["base_url"],
                     proxy=args.proxy,
                 )
             except Exception as e:
@@ -1901,11 +1900,7 @@ async def main():
 
 def run():
     try:
-        if sys.version_info.minor >= 10:
-            asyncio.run(main())
-        else:
-            loop = asyncio.get_event_loop()
-            loop.run_until_complete(main())
+        asyncio.run(main())
     except KeyboardInterrupt:
         print('Maigret is interrupted.')
         sys.exit(1)

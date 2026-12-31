@@ -158,20 +158,6 @@ def test_save_cookie_header_rejects_empty_domain(store):
 
 
 # ---------------------------------------------------------------------------
-# 删除
-# ---------------------------------------------------------------------------
-def test_delete_domain_removes_only_that_domain(store):
-    cookie_store.import_netscape(
-        netscape_row('.baidu.com', 'BDUSS', 'b') + '\n'
-        + netscape_row('.weibo.com', 'SUB', 'w')
-    )
-
-    cookie_store.delete_domain('baidu.com')
-
-    assert set(cookie_store.cookie_domains()) == {'weibo.com'}
-
-
-# ---------------------------------------------------------------------------
 # 导入后的覆盖提示（web/app.py 的 _describe_cookie_coverage）
 # ---------------------------------------------------------------------------
 def test_coverage_reports_missing_login_markers(store):

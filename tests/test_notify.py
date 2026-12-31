@@ -370,13 +370,13 @@ def test_silent_mode_prints_no_banner_at_all(capsys):
     assert capsys.readouterr().out == ""
 
 
-def test_agents_docs_page_exists_in_the_docs_tree():
-    """The link in the banner and in --help must point at a page we ship."""
-    from pathlib import Path
+def test_agents_docs_url_points_at_upstream_docs():
+    """The link in the banner and in --help points at the upstream docs site.
 
+    This repository no longer ships a Sphinx tree (docs/source was removed),
+    so there is no local page to check against.
+    """
     from maigret.notify import AGENTS_DOCS_URL
 
-    page = AGENTS_DOCS_URL.rsplit("/", 1)[1].removesuffix(".html")
-    docs = Path(__file__).resolve().parent.parent / "docs" / "source"
-    assert (docs / f"{page}.rst").is_file()
-    assert f"   {page}\n" in (docs / "index.rst").read_text()
+    assert AGENTS_DOCS_URL.startswith("https://maigret.readthedocs.io/")
+    assert AGENTS_DOCS_URL.endswith(".html")

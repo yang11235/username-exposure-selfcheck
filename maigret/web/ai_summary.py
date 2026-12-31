@@ -4,24 +4,30 @@
 
     {
         "openai_api_key": "sk-...",
-        "openai_model": "gpt-4o",
+        "openai_model": "gpt-5.4",
         "openai_api_base_url": "https://api.openai.com/v1"
     }
 
 没有配置 key 时回退到环境变量 OPENAI_API_KEY / DEEPSEEK_API_KEY；
 用 DEEPSEEK_API_KEY 时自动走 DeepSeek 的兼容端点。
+
+默认值与端点/模型的配对规则在 `maigret.ai`，与 CLI 的 --ai 共用一份。
 """
 import asyncio
 import json
-import os
 from datetime import datetime
 from pathlib import Path
 
 import aiohttp
 
-from maigret.ai import load_ai_prompt
+from maigret.ai import (
+    DEFAULT_AI_BASE_URL,
+    DEFAULT_AI_MODEL,
+    load_ai_config as _load_ai_config,
+    load_ai_prompt,
+)
 
-DEFAULTS = {"model": "gpt-4o", "base_url": "https://api.openai.com/v1"}
+DEFAULTS = {"model": DEFAULT_AI_MODEL, "base_url": DEFAULT_AI_BASE_URL}
 SETTINGS_PATH = Path.home() / ".maigret" / "settings.json"
 MAX_INPUT_CHARS = 15000
 
@@ -29,47 +35,12 @@ _ZH_HINT = "\n\n输出要求：全文使用简体中文，包括各级标题和�
 
 
 def load_ai_config():
-    """返回 {api_key, model, base_url, source}，source 用于界面提示。"""
-    cfg = dict(DEFAULTS, api_key="", source="")
+    """返回 {api_key, model, base_url, source}，source 用于界面提示。
 
-    # 只解析一次，且解析失败时不保留任何"部分成功"的状态。
-    # 原来这段在 DeepSeek 分支里又 json.loads 了一遍（且没接异常），
-    # settings.json 写坏时会在那里抛 JSONDecodeError —— 上面的 try 保不到它。
-    data = {}
-    if SETTINGS_PATH.exists():
-        try:
-            data = json.loads(SETTINGS_PATH.read_text(encoding="utf-8")) or {}
-        except (OSError, ValueError):
-            data = {}
-        if not isinstance(data, dict):
-            data = {}
-
-        cfg["api_key"] = str(data.get("openai_api_key") or "").strip()
-        cfg["model"] = data.get("openai_model") or cfg["model"]
-        cfg["base_url"] = data.get("openai_api_base_url") or cfg["base_url"]
-        if cfg["api_key"]:
-            cfg["source"] = "settings.json"
-
-    if not cfg["api_key"]:
-        for env_name in ("OPENAI_API_KEY", "DEEPSEEK_API_KEY"):
-            value = os.environ.get(env_name, "").strip()
-            if not value:
-                continue
-            cfg["api_key"] = value
-            cfg["source"] = env_name
-            if env_name == "DEEPSEEK_API_KEY":
-                # 端点与模型要**成对**跟随：用户可能是「自己在 settings 里写了
-                # 端点（比如本地网关），但不想写模型」。只跟端点不跟模型，就会
-                # 拿默认的 gpt-4o 去请求那个端点——OpenAI 官方端点没配过、本地
-                # 网关也没有这个模型，请求 404/400，而错误信息完全看不出是
-                # "模型名没跟着换"。
-                if not data.get("openai_api_base_url"):
-                    cfg["base_url"] = "https://api.deepseek.com/v1"
-                if not data.get("openai_model"):
-                    cfg["model"] = "deepseek-chat"
-            break
-
-    return cfg
+    读取 SETTINGS_PATH（测试会替换成临时文件）并交给 maigret.ai 解析，
+    解析失败时返回默认值，不保留任何"部分成功"的状态。
+    """
+    return _load_ai_config(SETTINGS_PATH)
 
 
 LOG_PATH = Path.home() / ".maigret" / "web.log"

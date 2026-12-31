@@ -13,7 +13,7 @@
 
 ## 1. 项目定位
 
-按用户名跨站检索公开账号的 OSINT 工具。输入一个用户名，并发探测 5000+ 站点，判断哪些站点存在该用户名，解析页面提取真实姓名、位置、简介、关联账号等信息，并用新发现的 ID 继续递归检索。
+按用户名跨站检索公开账号的 OSINT 工具。输入一个用户名，并发探测全库约 3 万个站点，判断哪些站点存在该用户名，解析页面提取真实姓名、位置、简介、关联账号等信息，并用新发现的 ID 继续递归检索。
 
 - 站点库：内置 **30945 个站点（上游 main 2026-12-28）**（实测启动日志），默认只查流量排名前 500，`-a` 才全查
 - 输出：HTML / PDF / Markdown / JSON / CSV / TXT / XMind / 交互关系图 / Neo4j Cypher
@@ -254,7 +254,7 @@ waitress-serve --listen=127.0.0.1:5000 --threads=8 maigret.web.app:app
 | 按类别/国家 | `--tags photo,dating` | 标签是**类别 + 两位国家码**，不是语言 |
 | 排除类别 | `--exclude-tags nsfw,dating` | 可与 `--tags` 组合 |
 | 控制规模 | `--top-sites 1000` | 按 Majestic Million 排名取前 N |
-| 全量 | `-a` | 5000+ 站点，耗时成倍增长 |
+| 全量 | `-a` | 全库约 3 万个站点，耗时成倍增长 |
 | 批量输入 | `--input-file names.txt` | 一行一个，`-` 读 stdin，支持 `vk_id:12345` 前缀 |
 
 实测一个反直觉的点：`--top-sites 500` 实际会检查 **1527 个站点**。原因是父平台在榜内时会自动带上其镜像站（如 Twitter → memory.lol），加上递归发现的新 ID 又要再查一轮。选站点时要按这个放大倍数估时间。
@@ -365,12 +365,12 @@ maigret target --ai --ai-model gpt-4o-mini
 `settings.json` 按以下顺序加载，后加载的覆盖前面的：
 
 ```
-<包目录>/resources/settings.json          # 出厂默认
 /etc/maigret/settings.json                # 系统级（管理员）
 ~/.maigret/settings.json                  # 用户级
 ./settings.json                           # 当前工作目录（项目级）
 ```
 
+不提供出厂配置文件：默认值内置于 `maigret/settings.py` 的 `DEFAULT_SETTINGS`，
 文件不存在不算错误。常用字段：
 
 ```json

@@ -227,7 +227,6 @@ app.config["MAIGRET_DB_FILE"] = os.path.join(
 _MAIGRET_HOME = os.path.join(os.path.expanduser("~"), ".maigret")
 os.makedirs(_MAIGRET_HOME, exist_ok=True)
 app.config["COOKIES_FILE"] = os.path.join(_MAIGRET_HOME, "cookies.txt")
-app.config["UPLOAD_FOLDER"] = 'uploads'
 app.config["REPORTS_FOLDER"] = os.path.join(_MAIGRET_HOME, "reports")
 app.config["SETTINGS_FILE"] = os.path.join(_MAIGRET_HOME, "web_settings.json")
 # Set by the CLI from --proxy, --tor-proxy, --i2p-proxy (or their settings) and

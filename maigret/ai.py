@@ -7,10 +7,19 @@ import json
 import os
 import sys
 import threading
+from pathlib import Path
 
 import aiohttp
 
 from .checking import PYTHON_SOCKS_TRANSPORT, normalize_proxy_scheme
+
+# Shared by the CLI (--ai) and the web UI (maigret.web.ai_summary): one set of
+# defaults, one place that decides how an endpoint and a model are paired.
+DEFAULT_AI_MODEL = "gpt-5.4"
+DEFAULT_AI_BASE_URL = "https://api.openai.com/v1"
+DEEPSEEK_AI_BASE_URL = "https://api.deepseek.com/v1"
+DEEPSEEK_AI_MODEL = "deepseek-chat"
+AI_SETTINGS_PATH = Path.home() / ".maigret" / "settings.json"
 
 
 def load_ai_prompt() -> str:
@@ -21,15 +30,75 @@ def load_ai_prompt() -> str:
         return f.read()
 
 
-def resolve_api_key(settings) -> str | None:
-    """Resolve OpenAI API key from settings or environment variable.
+def resolve_ai_config(data, env=None) -> dict:
+    """Return {api_key, model, base_url, source} from settings keys and env.
 
-    Priority: settings.openai_api_key > OPENAI_API_KEY env var.
+    `data` is a mapping with the openai_* settings keys; `env` defaults to
+    os.environ. A key in the settings file wins over the environment. With no
+    key at all, OPENAI_API_KEY / DEEPSEEK_API_KEY are tried; DEEPSEEK_API_KEY
+    switches endpoint and model together, because the OpenAI endpoint does not
+    serve a DeepSeek model and the other way round.
+    """
+    env = os.environ if env is None else env
+    cfg = {
+        "api_key": str(data.get("openai_api_key") or "").strip(),
+        "model": data.get("openai_model") or DEFAULT_AI_MODEL,
+        "base_url": data.get("openai_api_base_url") or DEFAULT_AI_BASE_URL,
+        "source": "",
+    }
+
+    if cfg["api_key"]:
+        cfg["source"] = "settings.json"
+        return cfg
+
+    explicit_base = data.get("openai_api_base_url")
+    # Settings always fill openai_model with DEFAULT_AI_MODEL, so a value equal
+    # to the default cannot be told apart from "not set"; treat it as unset for
+    # the DeepSeek pairing, otherwise a DeepSeek key would send gpt-5.4 to the
+    # DeepSeek endpoint and fail with an opaque 400/404.
+    explicit_model = data.get("openai_model")
+    if explicit_model == DEFAULT_AI_MODEL:
+        explicit_model = None
+
+    for env_name in ("OPENAI_API_KEY", "DEEPSEEK_API_KEY"):
+        value = (env.get(env_name) or "").strip()
+        if not value:
+            continue
+        cfg["api_key"] = value
+        cfg["source"] = env_name
+        if env_name == "DEEPSEEK_API_KEY":
+            if not explicit_base:
+                cfg["base_url"] = DEEPSEEK_AI_BASE_URL
+            if not explicit_model:
+                cfg["model"] = DEEPSEEK_AI_MODEL
+        break
+
+    return cfg
+
+
+def load_ai_config(settings_path=None) -> dict:
+    """Read a settings file (if readable) and resolve the AI config from it."""
+    data = {}
+    path = AI_SETTINGS_PATH if settings_path is None else Path(settings_path)
+    if path.exists():
+        try:
+            data = json.loads(path.read_text(encoding="utf-8")) or {}
+        except (OSError, ValueError):
+            data = {}
+        if not isinstance(data, dict):
+            data = {}
+    return resolve_ai_config(data)
+
+
+def resolve_api_key(settings) -> str | None:
+    """Resolve the API key from settings or the environment.
+
+    Priority: settings.openai_api_key > OPENAI_API_KEY > DEEPSEEK_API_KEY.
     """
     key = getattr(settings, "openai_api_key", None)
     if key:
         return key
-    return os.environ.get("OPENAI_API_KEY")
+    return os.environ.get("OPENAI_API_KEY") or os.environ.get("DEEPSEEK_API_KEY")
 
 
 def _write_encodable(stream, text: str) -> None:
@@ -184,8 +253,8 @@ async def _stream_response(resp, spinner, first_token):
 async def get_ai_analysis(
     api_key: str,
     markdown_report: str,
-    model: str = "gpt-4o",
-    api_base_url: str = "https://api.openai.com/v1",
+    model: str = DEFAULT_AI_MODEL,
+    api_base_url: str = DEFAULT_AI_BASE_URL,
     proxy: str | None = None,
 ) -> str:
     """Send the markdown report to an OpenAI-compatible API and return the analysis.
