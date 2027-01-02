@@ -1,16 +1,16 @@
 # 中文站点规则存活率
 
 > 由 `python utils/cn_selfcheck.py --write-doc` 自动生成，请勿手改。
-> 生成时间：2026-12-31 12:08:53
+> 生成时间：2027-01-02 10:35:42
 
 ## 总览
 
 | 指标 | 值 |
 |---|---|
-| 通过 | 28 |
+| 通过 | 30 |
 | ├ 其中首次未命中、重试后通过（抖动） | 0 |
 | **规则失效（该修）** | **0** |
-| 环境受限（风控/网络，改规则没用） | 6 |
+| 环境受限（风控/网络，改规则没用） | 4 |
 | 跳过（缺样本对 / 非 http 执行器 / 超预算） | 1 |
 | **停用（valid=false，待修）** | **17** |
 
@@ -33,22 +33,22 @@
 | Juejin | PASS | - | - |
 | NetEase Music | PASS | - | - |
 | Baidu | PASS | - | - |
-| Disqus | FAIL | ENV | 网络请求失败（没拿到响应，与判据串无关） |
+| Disqus | PASS | - | - |
 | Douban | PASS | - | - |
 | Gitee | PASS | - | - |
 | Yuque | PASS | - | - |
 | Moegirl | PASS | - | - |
 | SegmentFault | FAIL | ENV | 被反爬拦截（HTTP 468），页面内容不可信，不是规则问题；需要 Cookie 或浏览器执行器 |
 | cnblogs.com | PASS | - | - |
-| v2ex.com | FAIL | ENV | 网络请求失败（没拿到响应，与判据串无关） |
-| Ruby China | FAIL | ENV | 网络请求失败（没拿到响应，与判据串无关） |
+| v2ex.com | FAIL | ENV | 被反爬拦截（HTTP 403），页面内容不可信，不是规则问题；需要 Cookie 或浏览器执行器 |
+| Ruby China | PASS | - | - |
 | OpenI | PASS | - | - |
 | openKylin | PASS | - | - |
 | KubeSphere Community | PASS | - | - |
 | Appinn | PASS | - | - |
 | AskTUG | PASS | - | - |
 | Sina Blog | PASS | - | - |
-| bbs.a9vg.com | PASS | - | - |
+| bbs.a9vg.com | FAIL | ENV | 服务端故障（HTTP 504），与规则无关；重试也没拿到可判定的响应 |
 | NetEase Music (搜索) | SKIP | - | executor=search，不走四字段判据，本脚本不适用 |
 | InfoQ 中文 | PASS | - | - |
 | NebulaGraph 论坛 | FAIL | ENV | 网络请求失败（没拿到响应，与判据串无关） |
@@ -61,7 +61,7 @@
 | BrainBBS | PASS | - | - |
 | RuyiSDK 社区 | PASS | - | - |
 | StarrySky Gitea | PASS | - | - |
-| KCWiki 舰娘百科 | FAIL | ENV | 被反爬拦截（HTTP 403），页面内容不可信，不是规则问题；需要 Cookie 或浏览器执行器 |
+| KCWiki 舰娘百科 | PASS | - | - |
 | Mooncell | PASS | - | - |
 | 游民星空论坛 | PASS | - | - |
 | indienova | PASS | - | - |
